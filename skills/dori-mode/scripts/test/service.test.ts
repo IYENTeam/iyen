@@ -394,6 +394,48 @@ test("health reports a stopped event source even without a saved binding",async(
  expect(await s.handle("health",{},{role:"admin"})).toMatchObject({events:{live:false},target:null,next:["dori serve"]});
 });
 
+test("health reports the latest stale scoped lead rejection and counts only stale rejections since start",async()=>{
+ const h=await externalFixture(),old=h.attachment(),admin={role:"admin" as const};
+ const health=()=>s.handle("health",{},admin);
+ const initial={staleRejections:0,lastStaleAt:null,lastStaleAction:null};
+ s.setLaneEvents({live:true});
+ expect(await health()).toMatchObject({capability:initial,next:[]});
+ const stale=await s.authorize(old.token);
+ await s.handle("lead-detach",{threadId:h.args.threadId},admin);
+ await s.handle("lead-attach",h.args,admin);
+ const current=h.attachment(),caller=await s.authorize(current.token);
+ await expect(s.authorize(old.token)).rejects.toThrow("Forbidden");
+ await expect(s.handle("status",{key:"lead"},stale)).rejects.toThrow("Stale lead capability");
+ expect(await health()).toMatchObject({capability:{staleRejections:1,lastStaleAt:new Date(h.clock.now()).toISOString(),lastStaleAction:"status"}});
+ h.clock.at+=1000;
+ await expect(s.handle("mail-list",{},stale)).rejects.toThrow("Stale lead capability");
+ expect(await s.handle("mail-list",{},caller)).toMatchObject({inbox:[]});
+ const sampled=await health();
+ const capability={staleRejections:2,lastStaleAt:new Date(h.clock.now()).toISOString(),lastStaleAction:"mail-list"};
+ expect(sampled).toMatchObject({capability,next:[expect.stringContaining("dori lead-attach")]});
+ expect(readJson(join(state.dir,"service-health.json"))).toMatchObject({capability});
+ for(const token of [old.token,current.token])expect(JSON.stringify(sampled)).not.toContain(token);
+ await expect(s.handle(old.token,{},stale)).rejects.toThrow("Stale lead capability");
+ expect(await health()).toMatchObject({capability:{staleRejections:3,lastStaleAction:null}});
+ s=new DoriService(h.config,h.runner,h.transport);
+ s.setLaneEvents({live:true});
+ expect(await health()).toMatchObject({capability:initial,next:[]});
+});
+
+test("health distinguishes ingress collection from confirmed delivery",async()=>{
+ await externalFixture();
+ s.setIngressProcess("test","running");
+ const event={id:"delivered",thread:"slack:owner",user:"owner",text:"first"};
+ await s.receive("test",event);
+ await s.receive("test",event);
+ await s.tick();
+ await s.receive("test",{...event,id:"queued",text:"second"});
+ s.inbox.put({id:"internal",target:"lead",text:"private service notice",state:"queued",at:"2026-11-01"});
+ expect(await s.handle("health",{},{role:"admin"})).toMatchObject({
+  queue:{queued:2},ingress:[{id:"test",process:"running",collected:2,delivered:1,queued:1}],
+ });
+});
+
 test("health samples event liveness and checks the saved pane without repairing it",async()=>{
  const h=await externalFixture(), binding=h.attachment(), events={live:true};
  s.setLaneEvents(events);
