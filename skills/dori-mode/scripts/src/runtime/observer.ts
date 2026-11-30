@@ -63,7 +63,7 @@ const validateRead = (method: ObserverMethod, value: unknown): void => {
   }
 };
 class TurnsNotReady extends RpcError {
-  constructor() { super("Codex turn history is not ready"); }
+  constructor(operation: string) { super(`Codex turn history is not ready (${operation})`); }
 }
 
 const checkedRead = async <T>(observer: Pick<Observer, "read">, method: ObserverMethod, params: unknown): Promise<T> => {
@@ -75,8 +75,10 @@ const checkedRead = async <T>(observer: Pick<Observer, "read">, method: Observer
     // Codex can expose a loaded thread before its first turn enters the local
     // history store. Keep this exact response retryable within startup's
     // existing deadline. Unknown methods and invalid parameters stay fatal.
-    if (method === "thread/turns/list" && error instanceof RpcError && error.code === -32601 && error.message === "list_turns is not supported yet")
-      throw new TurnsNotReady();
+    if (method === "thread/turns/list" && error instanceof RpcError && error.code === -32601) {
+      const operation = /^(list_turns|list_items) is not supported yet$/.exec(error.message.trim())?.[1];
+      if (operation) throw new TurnsNotReady(operation);
+    }
     if (error instanceof RpcError && (error.code === -32601 || error.code === -32602)) throw new ObserverCompatibilityError(method, "rpc-capability-or-params", error.code);
     // RPC diagnostics can contain server-supplied private data. Preserve codes
     // for managed-session readiness retries, never the server's message.
