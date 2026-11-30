@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { RuntimeConfig } from "../config.ts";
 import { DeliveryDeferred } from "../mailbox.ts";
+import { deliveryReconciliation } from "../delivery-reconciliation.ts";
 import { realClock, type Clock, type Runner } from "../run.ts";
 import { operationText, type Agent } from "./herdr.ts";
 import { connectObserver, ObserverCompatibilityError, readThread, readOptionalGoal, readLoadedThreads, readTurns, receipt, type Observer } from "./observer.ts";
@@ -118,10 +119,10 @@ export class ExternalCurrentSession {
   async input(text: string, id: string, onIdentityLoss: (error: unknown) => Promise<void>): Promise<{ turnId: string }> {
     const verify = async () => {
       try { return await this.inspect(); }
-      catch (error) { await onIdentityLoss(error); throw new DeliveryDeferred("Attached identity unavailable; dispatch held"); }
+      catch (error) { await onIdentityLoss(error); throw new DeliveryDeferred(`Attached identity unavailable; dispatch held. ${deliveryReconciliation("lead", id)}`); }
     };
     const snap = await verify();
-    if (!["idle", "running"].includes(snap.state)) throw new DeliveryDeferred("Attached session requires approval or input; dispatch held");
+    if (!["idle", "running"].includes(snap.state)) throw new DeliveryDeferred(`Attached session requires approval or input; dispatch held. ${deliveryReconciliation("lead", id)}`);
     const marked = operationText(text, id);
     // Read-only reconciliation is allowed; an uncertain prior send is never
     // resubmitted by this adapter. Mailbox enforces that before invoking us.
@@ -129,7 +130,7 @@ export class ExternalCurrentSession {
     if (prior) return { turnId: prior };
     const ready = await verify();
     if (!["idle", "running"].includes(ready.state) || ready.state === "running" && !ready.activeTurnId)
-      throw new DeliveryDeferred("Attached session not ready for input; dispatch held");
+      throw new DeliveryDeferred(`Attached session not ready for input; dispatch held. ${deliveryReconciliation("lead", id)}`);
     // Use the sole verified TUI writer for both idle starts and active-turn
     // steering. CLI queue/add can leave a loaded idle thread with no turn.
     // An uncertain submission never falls back to another delivery path.

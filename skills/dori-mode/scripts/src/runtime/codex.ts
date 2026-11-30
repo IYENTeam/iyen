@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { deliveryReconciliation } from "../delivery-reconciliation.ts";
 import type { RuntimeConfig, RoleConfig } from "../config.ts";
 import type { RuntimeSnapshot, RuntimeState } from "./types.ts";
 import { RpcClient, type RpcMessage } from "./protocol.ts";
@@ -94,7 +95,7 @@ export class CodexSession {
     return { threadId: this.threadId, state: this.state, activeTurnId: turnId, goal };
   }
   async input(text: string, operationId: string): Promise<{ turnId: string }> {
-    if (this.held) throw new Error("Runtime dispatch is held");
+    if (this.held) throw new Error(`Runtime dispatch is held. ${deliveryReconciliation("the affected lane", operationId)}`);
     const snapshot = await this.inspect();
     if (["waiting_approval", "waiting_input", "recovering", "failed"].includes(snapshot.state)) throw new Error(`Runtime ${snapshot.state}`);
     const input = [{ type: "text" as const, text, text_elements: [] }];
