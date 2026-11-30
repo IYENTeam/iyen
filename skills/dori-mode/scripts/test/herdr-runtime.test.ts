@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync, readFileSync, chmodSync, realpathSync, symlin
 import { join } from "node:path";
 import { defaultConfig } from "../src/config.ts";
 import { HerdrSession, operationText } from "../src/runtime/herdr.ts";
-import { connectObserver, type Observer } from "../src/runtime/observer.ts";
+import { connectObserver, ObserverCompatibilityError, readTurns, type Observer } from "../src/runtime/observer.ts";
 import { managedCodexVersion, prepareBackend, resolveCodexBinary, resolveManagedCodexBinary, retireBackend, type Bootstrap } from "../src/runtime/session-host.ts";
 import { socketDir } from "../src/ipc.ts";
 import { RpcError } from "../src/runtime/protocol.ts";
@@ -126,7 +126,7 @@ for (const blocked of [false,true]) test(`first-launch identity and startup inpu
    if(method==="mcpServerStatus/list")return {data:[{name:"dori_runtime",runtimeStatus:"connected",tools:{control:{}}}]} as any;
    if(method==="thread/read"&&metadataTransient){metadataTransient=false;throw new RpcError("thread metadata flush pending");}
    if(method==="thread/read")return {thread:{id:"t1",path:rollout,cwd:state.dir,modelProvider:"openai",model:"test",reasoningEffort:"medium",status:{type:"idle"}}} as any;
-   if(method==="thread/turns/list"&&first){first=false;throw new RpcError("thread t1 is not materialized yet; first user message pending");}
+   if(method==="thread/turns/list"&&first){first=false;throw new RpcError("list_turns is not supported yet", -32601);}
    if(method==="thread/turns/list"&&++polls<4){const result:any=await read(method,params);return {...result,data:result.data.map((t:any)=>({...t,status:"inProgress"}))};}
    return read(method,params);
   };
@@ -134,6 +134,14 @@ for (const blocked of [false,true]) test(`first-launch identity and startup inpu
   expect(h.calls.filter(a=>a[2]==="start")).toHaveLength(1);expect(h.calls.some(a=>a[2]==="send-keys")).toBe(false);
   expect(polls).toBeGreaterThanOrEqual(4);expect(h.session.threadId).toBe("t1");expect(h.calls.filter(a=>a[2]==="prompt")).toHaveLength(1);expect(h.calls.find(a=>a[2]==="prompt")?.[4]).toContain("Do not execute a task");
  }finally{state.done();}
+});
+
+test("a missing turn history RPC remains a compatibility failure", async () => {
+ const observer: Observer = {
+  close() {},
+  async read() { throw new RpcError("Method not found", -32601); },
+ };
+ await expect(readTurns(observer, "t1")).rejects.toBeInstanceOf(ObserverCompatibilityError);
 });
 
 test("effective handshake policy gate rejects a widened sandbox and wrong rollout identity",async()=>{
