@@ -1,8 +1,12 @@
 import copy
+import contextlib
+import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from bridge import Bridge, identity_ok, parse_lines, title_trigger
 
 CONFIG = {'terminal':'oracle/t11','name':'inbox-iyenco','created_ms':1,
@@ -63,6 +67,49 @@ class Tests(unittest.TestCase):
             calls.append(args);return {'identityVerified':False}
         self.b.control=control;self.b.deliver()
         self.assertEqual(calls,[('status','lead')]);self.assertEqual(self.row()['state'],'pending')
+
+    def test_rejected_scope_logs_recovery_and_stops_control_not_collection(self):
+        for rejection, at_mail_list in [('Forbidden', False), ('Stale lead capability', True)]:
+            with self.subTest(rejection=rejection), tempfile.TemporaryDirectory() as root:
+                b = Bridge(Path(root), dict(CONFIG, alert_thread='owner', alert_after_seconds=0))
+                self.addCleanup(b.db.close)
+                log = io.StringIO()
+                replies = ([subprocess.CompletedProcess([], 0, json.dumps(GOOD), '')] if at_mail_list else [])
+                replies.append(subprocess.CompletedProcess([], 1, '', rejection + '\n'))
+                with contextlib.redirect_stdout(log), patch('bridge.subprocess.run', side_effect=replies) as run:
+                    b.deliver()
+                    b.ingest('2026-11-11T06:30:02Z newly collected\n')
+                    b.deliver()
+                    b.alert_if_needed()
+                status = json.loads((Path(root) / 'status.json').read_text())
+                self.assertEqual(run.call_count, len(replies))
+                self.assertEqual(status['delivery'], 'held')
+                self.assertEqual(status['queue'], {'pending': 1})
+                self.assertIn('dori status lead', log.getvalue())
+
+    def test_manually_handled_local_mail_stays_closed_across_restart_and_repaint(self):
+        self.seed()
+        self.b.control = lambda *args: GOOD if args[0] == 'status' else {'inbox': []}
+        self.b.resolve(self.row()['id'], 'confirmed in the owner thread')
+        self.b.db.close()
+        self.b = Bridge(Path(self.temp.name), CONFIG)
+        self.seed()
+        self.assertEqual(self.row()['state'], 'delivered')
+        self.assertEqual(json.loads(self.row()['receipt'])['evidence'], 'confirmed in the owner thread')
+
+    def test_attempted_local_mail_requires_matching_resolved_service_entry(self):
+        self.seed()
+        self.b.db.execute("UPDATE messages SET state='unknown'")
+        self.b.db.commit()
+        row = self.row()
+        service_row = {'id': row['id'], 'target': 'lead', 'text': row['payload'], 'state': 'unknown'}
+        self.b.control = lambda *args: GOOD if args[0] == 'status' else {'inbox': [service_row]}
+        with self.assertRaises(RuntimeError):
+            self.b.resolve(row['id'], 'confirmed handling')
+        self.assertEqual(self.row()['state'], 'unknown')
+        service_row.update(state='sent', source='reconciled: confirmed handling')
+        self.b.resolve(row['id'], 'confirmed handling')
+        self.assertEqual(self.row()['state'], 'delivered')
 
     def test_crash_window_never_blind_retried(self):
         self.seed();self.b.db.execute("UPDATE messages SET state='attempting'");self.b.db.commit()
