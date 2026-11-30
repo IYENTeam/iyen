@@ -1222,7 +1222,7 @@ export class DoriService {
           // RPC actions are lowercase names; never retain arbitrary payloads or UUID credentials.
           lastStaleAction: typeof action === "string" && /^[a-z]+(?:-[a-z]+)*$/.test(action) && action.length <= 64 ? action : null,
         };
-        throw new Error("Stale lead capability");
+        throw new Error("Stale lead capability. Run `dori status lead` as the operator for this profile and use its current bridge.");
       }
       if (pending && !["health", "status"].includes(action)) throw new Error("Lead handoff incomplete; dispatch held");
     }
@@ -1506,6 +1506,16 @@ export class DoriService {
     if (action === "mail-resolve") {
       if (caller.role !== "admin" || !["sent", "queued"].includes(args.state) || !args.evidence) throw new Error("Explicit reconciliation evidence required");
       const box = args.box === "inbox" ? this.inbox : args.box === "outbox" ? this.outbox : undefined;
+      if (box === this.inbox && this.config.runtime.kind === "codex" && args.state === "sent" && box.get(args.id)?.state === "queued") {
+        return withBindingFence(this.config.stateDir, async () => {
+          this.assertNoPendingLeadMutation();
+          const row = box.get(args.id), lead = await this.registry.read("lead");
+          if (row?.state !== "queued" || row.target !== "lead" || row.ompProvenance || lead?.runtime?.kind !== "codex" ||
+            lead.runtime.backend !== "external-current-session" || !this.attachment(lead).excludedInboxIds.includes(row.id))
+            throw new Error("Only unknown mail or excluded Codex lead inbox mail can be marked sent");
+          return box.mark(row.id, { state: "sent", source: `reconciled: ${args.evidence}` });
+        });
+      }
       if (!box || box.get(args.id)?.state !== "unknown") throw new Error("Only unknown mail can be reconciled");
       const row = box.get(args.id)!;
       const lane = await this.registry.read(row.target);

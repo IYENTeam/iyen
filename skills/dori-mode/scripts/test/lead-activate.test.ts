@@ -68,6 +68,25 @@ test("operator-only activation attaches first session and reuses same attachment
   expect(await h.attach()).toMatchObject({ attached: true, reused: true }); expect(h.saved()).toEqual(before);
   await expect(h.s.handle("lead-activate", { threadId: newId, pane: "new:pane", cwd: h.state.dir }, { role: "lane", key: "worker" })).rejects.toThrow("operator");
 });
+test("an in-flight old lead caller is refused and operator status exposes the replacement bridge", async () => {
+  const h = fixture(); await h.attach();
+  const old = await h.s.authorize(h.saved().token);
+  h.mode("closed");
+  const replacement = await h.activate();
+  for (const [action, args] of [["status", { key: "lead" }], ["mail-list", {}]] as const)
+    await expect(h.s.handle(action, args, old)).rejects.toThrow("dori status lead");
+  const status = await h.s.handle("status", { key: "lead" }, admin);
+  expect(status).toMatchObject({ bridge: replacement.bridge, identityVerified: true, runtime: { threadId: newId } });
+});
+test("manual resolution closes excluded queued lead mail but cannot mark a live queue entry sent", async () => {
+  const h = fixture(); await h.attach();
+  const put = (id: string) => h.s.inbox.put({ id, target: "lead", text: id, state: "queued", at: "2026-01-01", attachmentInstance: h.saved().instance });
+  const resolve = (id: string) => h.s.handle("mail-resolve", { id, box: "inbox", state: "sent", evidence: "handled in the owner thread" }, admin);
+  put("old"); h.mode("closed"); await h.activate(); put("current");
+  await expect(resolve("current")).rejects.toThrow();
+  expect(await resolve("old")).toMatchObject({ state: "sent", source: "reconciled: handled in the owner thread" });
+  expect(h.s.inbox.get("current")?.state).toBe("queued");
+});
 for (const mode of ["closed", "same-pane", "shell"]) test(`replaces terminated prior TUI (${mode}), no replay, revokes old bridge`, async () => {
   const h = fixture(); await h.attach(); const old = h.saved();
   for (const state of ["queued", "unknown", "sent"] as const) h.s.inbox.put({ id: state, target: "lead", text: state, state, at: "2026-01-01", attachmentInstance: old.instance });

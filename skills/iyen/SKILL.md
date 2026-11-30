@@ -179,6 +179,10 @@ This is a command bridge, not a claim that a new MCP tool was loaded into the
 running session. Existing sandbox and approval constraints still apply.
 
 - `BRIDGE status lead` checks the connection. `BRIDGE help` lists operations.
+- After a verified re-attach, a stale bridge cannot look up its replacement.
+  From the operator environment for that profile, use `dori status lead` to
+  retrieve the current `bridge`. For the Oracle adapter, follow
+  [its recovery runbook](scripts/oracle_mailbox/README.md).
 - For an actual owner request, record `worklog record --request-id ID --title TITLE
   --request TEXT --source REF --next-action TEXT --event-id ID`. Append notes,
   decisions, next action and status with `worklog update`; list/show on resumption.

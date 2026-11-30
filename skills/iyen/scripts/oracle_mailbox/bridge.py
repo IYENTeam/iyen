@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Pinned Oracle mailbox collector. No shell, automatic replies, or runtime recovery."""
+import argparse
 import datetime
 import fcntl
 import hashlib
@@ -17,6 +18,13 @@ import time
 ROOT = Path(__file__).resolve().parent
 STAMP = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.+)$')
 ANSI = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))')
+RECOVERY = ('Run `dori status lead` as the operator for this profile, update bridge/thread/pane/'
+            'instance/generation in the Oracle adapter config.json, reconcile handled mail, '
+            'and restart the adapter.')
+
+
+class LeadCapabilityRejected(RuntimeError):
+    """The scoped wrapper must be replaced or verified by the operator."""
 
 
 def parse_lines(text):
@@ -78,6 +86,7 @@ class Bridge:
         self.stopping = False
         self.last_status = {}
         self.last_transition = None
+        self.capability_rejected = False
 
     def run_command(self, argv, timeout=30, as_json=False):
         result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
@@ -86,7 +95,17 @@ class Bridge:
         return json.loads(result.stdout) if as_json else result.stdout
 
     def control(self, *args):
-        return self.run_command([self.config['bridge'], *args], as_json=True)
+        try:
+            return json.loads(self.run_command([self.config['bridge'], *args]))
+        except RuntimeError as exc:
+            reason = str(exc).strip()
+            if reason != 'Forbidden' and not reason.startswith('Stale lead capability'):
+                raise
+            self.capability_rejected = True
+            rejection = 'Forbidden' if reason == 'Forbidden' else 'Stale lead capability'
+            message = f'{rejection}. {RECOVERY}'
+            self.status(delivery='held', reason=message)
+            raise LeadCapabilityRejected(message) from exc
 
     def status(self, **fields):
         self.last_status.update(fields)
@@ -107,7 +126,7 @@ class Bridge:
     def alert_if_needed(self):
         """One durable attempt per incident; no blind retry of an uncertain send."""
         thread = self.config.get('alert_thread')
-        if not thread:
+        if self.capability_rejected or not thread:
             return
         pending = self.db.execute("SELECT count(*) FROM messages WHERE state IN ('pending','submitted','unknown','attempting')").fetchone()[0]
         unhealthy = self.last_status.get('subscription') != 'subscribed' or (pending and self.last_status.get('delivery') == 'held')
@@ -181,12 +200,40 @@ class Bridge:
             self.ingest(self.run_command([c['hc'], 'file', 'read', '--on', 'oracle', c['history']]))
         self.status(last_read_utc=datetime.datetime.now(datetime.timezone.utc).isoformat())
 
+    def resolve(self, message_id: str, evidence: str) -> None:
+        """Close a confirmed manual handling record without submitting mail."""
+        row = self.db.execute('SELECT * FROM messages WHERE id=?', (message_id,)).fetchone()
+        if not row or row['state'] == 'delivered' or not evidence.strip():
+            raise RuntimeError('An unresolved Oracle message ID and explicit evidence are required')
+        if not identity_ok(self.control('status', 'lead'), self.config):
+            raise RuntimeError('Exact lead identity unavailable, changed, or gated')
+        mail = self.control('mail', 'list').get('inbox')
+        if not isinstance(mail, list):
+            raise RuntimeError('Service inbox unavailable; no local mail was resolved')
+        found = next((m for m in mail if m.get('id') == message_id), None)
+        if found is None:
+            confirmed = row['state'] == 'pending'
+        else:
+            confirmed = (found.get('target') == 'lead' and found.get('text') == row['payload']
+                         and found.get('state') == 'sent'
+                         and (found.get('turnId') or (found.get('source') or '').startswith('reconciled: ')))
+        if not confirmed:
+            raise RuntimeError('Service mail is not confirmed handled; inspect `dori mail list`')
+        with self.db:
+            self.db.execute('UPDATE messages SET state=?,receipt=? WHERE id=?',
+                            ('delivered', json.dumps({'evidence': evidence, 'service': found}), message_id))
+
     def deliver(self):
-        s = self.control('status', 'lead')
-        if not identity_ok(s, self.config):
-            self.status(delivery='held', reason='Exact lead identity unavailable, changed, or gated')
+        if self.capability_rejected:
             return
-        mail = self.control('mail', 'list').get('inbox', [])
+        try:
+            s = self.control('status', 'lead')
+            if not identity_ok(s, self.config):
+                self.status(delivery='held', reason='Exact lead identity unavailable, changed, or gated')
+                return
+            mail = self.control('mail', 'list').get('inbox', [])
+        except LeadCapabilityRejected:
+            return  # control already recorded the hold; collection continues.
         # Reconcile only our exact payload/attachment through the scoped API.
         unresolved = False
         for row in self.db.execute("SELECT * FROM messages WHERE state IN ('attempting','submitted','unknown')").fetchall():
@@ -231,7 +278,10 @@ class Bridge:
         except Exception as exc:
             self.db.execute('UPDATE messages SET state=?,receipt=? WHERE id=?', ('unknown',str(exc),row['id']))
         self.db.commit()
-        self.status(delivery='reconcile')
+        if self.capability_rejected:
+            self.status()
+        else:
+            self.status(delivery='reconcile')
 
     def stop(self, *_):
         self.stopping = True
@@ -313,13 +363,34 @@ class Bridge:
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--collect-once', action='store_true')
+    mode.add_argument('--list-pending', action='store_true')
+    mode.add_argument('--resolve', metavar='ID')
+    parser.add_argument('--evidence')
+    args = parser.parse_args()
+    if bool(args.resolve) != bool(args.evidence and args.evidence.strip()):
+        parser.error('--resolve ID requires --evidence TEXT and vice versa')
     os.umask(0o077)
     lock = open(ROOT / 'bridge.lock', 'a')
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit('Stop the Oracle adapter before running another instance')
     bridge = Bridge()
     signal.signal(signal.SIGTERM, bridge.stop)
     signal.signal(signal.SIGINT, bridge.stop)
-    if '--collect-once' in sys.argv:
+    if args.collect_once:
         bridge.catch_up(history=True)
+    elif args.list_pending:
+        rows = bridge.db.execute("SELECT id,utc,body,state FROM messages WHERE state!='delivered' ORDER BY utc,id")
+        print(json.dumps([dict(row) for row in rows], ensure_ascii=False))
+    elif args.resolve:
+        try:
+            bridge.resolve(args.resolve, args.evidence)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            sys.exit(str(exc))
+        print(json.dumps({'resolved': args.resolve}))
     else:
         bridge.serve()
