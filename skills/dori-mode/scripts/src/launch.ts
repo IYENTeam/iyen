@@ -44,7 +44,7 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, boot: (lane
   }
   const brief = join(deps.config.stateDir, "briefs", `${input.key}.md`);
   let lane: Lane = { key: input.key, title: input.title, thread: input.thread ?? "none", role: input.role ?? "lane", brief, done: input.done, cwd, repository: original, baseSha, worktrees,
-    model: input.model, effort: input.effort, status: "working", cycle: 1, openedAt: iso(deps.clock), runtime: { kind: deps.config.runtime.kind, state: "starting", hostInstanceId: "", generation: 0, binaryVersion: deps.config.runtime.requiredVersion } };
+    model: input.model, effort: input.effort, status: "working", cycle: 1, openedAt: iso(deps.clock), runtime: { kind: deps.config.runtime.kind, state: "starting", hostInstanceId: "", generation: 0, binaryVersion: "unverified" } };
   mkdirSync(join(deps.config.stateDir, "briefs"), { recursive: true, mode: 0o700 });
   await Bun.write(brief, briefText + new Lessons(deps.config.stateDir, original, deps.clock).reference() + footer(lane));
   await deps.registry.write(lane);

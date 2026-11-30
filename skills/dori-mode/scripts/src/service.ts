@@ -1153,7 +1153,7 @@ export class DoriService {
     atomicJson(join(clientDir, "config.json"), this.config);
     const wrapper = `#!/bin/sh\nDORI_CONTEXT=${quoteForPane(join(clientDir, "context.json"))} DORI_STATE_DIR=${quoteForPane(this.config.stateDir)} DORI_CONFIG=${quoteForPane(join(clientDir, "config.json"))} DORI_LANE_KEY=${quoteForPane(lane.key)} exec ${quoteForPane(process.execPath)} ${quoteForPane(resolve(import.meta.dir, "cli.ts"))} "$@"\n`;
     writeFileSync(join(clientDir, "dori"), wrapper, { mode: 0o700 });
-    await this.registry.update(lane.key, current => ({ ...current, runtime: { kind: this.config.runtime.kind, backend: "herdr-tui", threadId: boot.threadId, state: "starting", hostInstanceId: instance, generation: boot.generation, binaryVersion: this.config.runtime.requiredVersion, lastHeartbeatAt: new Date().toISOString() } }));
+    await this.registry.update(lane.key, current => ({ ...current, runtime: { kind: this.config.runtime.kind, backend: "herdr-tui", threadId: boot.threadId, state: "starting", hostInstanceId: instance, generation: boot.generation, binaryVersion: "unverified", lastHeartbeatAt: new Date().toISOString() } }));
     const cli = resolve(import.meta.dir, "cli.ts");
     const launched = await this.runner([process.execPath, cli, "session-host-start", "--state-dir", this.config.stateDir, "--key", lane.key]);
     if (launched.code !== 0) throw new Error("Failed to start private backend host; intent retained");
@@ -1264,7 +1264,9 @@ export class DoriService {
           lane.runtime.state !== "starting" || args.runtime.kind !== "codex" || args.runtime.backend !== "herdr-tui" ||
           args.runtime.state !== "starting" || args.runtime.threadId !== lane.runtime.threadId || args.pane !== lane.pane)
           throw new Error("Invalid startup identity");
-        await this.registry.update(lane.key, current => ({ ...current, runtime: { ...current.runtime!, lastHeartbeatAt: new Date().toISOString() } }));
+        const version = args.runtime.binaryVersion;
+        const binaryVersion = typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version) ? version : lane.runtime.binaryVersion;
+        await this.registry.update(lane.key, current => ({ ...current, runtime: { ...current.runtime!, binaryVersion, lastHeartbeatAt: new Date().toISOString() } }));
         return { accepted: true };
       }
       if (lane.runtime.threadId && lane.runtime.threadId !== args.runtime.threadId) throw new Error("Thread identity mismatch");

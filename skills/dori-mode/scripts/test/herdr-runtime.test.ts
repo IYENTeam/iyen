@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync, readFileSync, chmodSync, realpathSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, chmodSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { defaultConfig } from "../src/config.ts";
 import { HerdrSession, operationText } from "../src/runtime/herdr.ts";
 import { connectObserver, type Observer } from "../src/runtime/observer.ts";
-import { prepareBackend, resolveCodexBinary, retireBackend, type Bootstrap } from "../src/runtime/session-host.ts";
+import { managedCodexVersion, prepareBackend, resolveCodexBinary, resolveManagedCodexBinary, retireBackend, type Bootstrap } from "../src/runtime/session-host.ts";
 import { socketDir } from "../src/ipc.ts";
 import { RpcError } from "../src/runtime/protocol.ts";
 import { withState } from "./fakes.ts";
@@ -73,6 +73,28 @@ test("observer uses Unix WebSocket and refuses mutation methods at runtime",asyn
 });
 test("bare and absolute configured binaries resolve to an executable without recursive shim",()=>{
  const state=withState();try{const bin=join(state.dir,"codex");writeFileSync(bin,"#!/bin/sh\nexit 0\n");chmodSync(bin,0o700);expect(resolveCodexBinary("codex",state.dir)).toBe(realpathSync(bin));expect(resolveCodexBinary(bin)).toBe(realpathSync(bin));}finally{state.done();}
+});
+test("managed runtime recovers from a removed release and follows the stable CLI across updates", async () => {
+ const state = withState();
+ try {
+  const removed = join(state.dir, "old-release"), stable = join(state.dir, "codex");
+  const config = { ...defaultConfig().runtime, binary: removed, externalBinary: stable, requiredVersion: "0.167.0" };
+  const install = (version: string) => {
+   const binary = join(state.dir, version);
+   writeFileSync(binary, `#!/bin/sh\nprintf 'codex-cli %s\\n' '${version}'\n`, { mode: 0o700 });
+   symlinkSync(binary, stable);
+   return realpathSync(binary);
+  };
+  const first = install("0.171.0");
+  expect(resolveManagedCodexBinary(config)).toBe(first);
+  expect(await managedCodexVersion(first, config)).toBe("0.171.0");
+  unlinkSync(stable);
+  const updated = install("0.172.0");
+  expect(resolveManagedCodexBinary(config)).toBe(updated);
+  expect(await managedCodexVersion(updated, config)).toBe("0.172.0");
+  expect(config.requiredVersion).toBe("0.167.0");
+  await expect(managedCodexVersion(updated, config, async () => ({ code: 0, out: "unknown", err: "" }))).rejects.toThrow("supported version");
+ } finally { state.done(); }
 });
 test("backend inherits established settings/auth without copying or replacing them, and scopes only Dori overrides",()=>{
  const state=withState();try{
