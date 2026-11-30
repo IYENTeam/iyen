@@ -16,8 +16,8 @@ Use ~/.dori/config.json or DORI_CONFIG. DORI_STATE_DIR overrides state placement
 
 | Field | Default / meaning |
 |---|---|
-| runtime.kind / binary / requiredVersion | codex / codex / 0.163.0 |
-| runtime.externalBinary | optional CLI path for the borrowed shared daemon; defaults to runtime.binary |
+| runtime.kind / binary / requiredVersion | codex / codex / 0.163.0 (legacy pinned runtime setting, ignored by managed Codex lane startup) |
+| runtime.externalBinary | optional CLI path for the borrowed shared daemon and fallback for a missing managed executable |
 | runtime.roles.lead / lane | compatibility defaults for existing workers; each new launch requires explicit model and effort |
 | runtime.sandbox / approvalPolicy | workspace-write / on-request |
 | runtime.startupTimeoutMs / rpcTimeoutMs | 30000 / 15000 |
@@ -33,7 +33,7 @@ Use ~/.dori/config.json or DORI_CONFIG. DORI_STATE_DIR overrides state placement
 | hooks | threadReply, threadDone, transcribe argv templates |
 | ingress | owner-filtered, replayable JSON-line source processes |
 
-Models must be IDs from Codex model/list. Provider/model routes and silent model fallback are not supported. Managed worker startup requires the pinned version and doctor checks startup, authentication metadata, model selection and local tools without calling a model.
+Models must be IDs from Codex model/list. Provider/model routes and silent model fallback are not supported. Managed workers resolve the executable on startup, probe its version, and use the same resolved path for the private backend and TUI. Doctor checks the resolved runtime, authentication metadata, model selection and local tools without calling a model.
 
 ## Commands
 

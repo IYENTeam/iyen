@@ -4,6 +4,7 @@ import { run } from "./run.ts";
 import { connectOmp } from "./runtime/omp/client.ts";
 import { discoverOmpSafe, ompProfileEnvironment, ompVersionMatches, verifyOmpHerdr } from "./runtime/omp-integration.ts";
 import { startCodex } from "./runtime/codex.ts";
+import { managedCodexVersion, resolveManagedCodexBinary } from "./runtime/session-host.ts";
 export const doctor = async (config: DoriConfig): Promise<{ ok: boolean; checks: { name: string; ok: boolean; detail: string }[] }> => {
   const checks: { name: string; ok: boolean; detail: string }[] = [];
   if (config.runtime.kind === "omp") {
@@ -35,13 +36,16 @@ export const doctor = async (config: DoriConfig): Promise<{ ok: boolean; checks:
     } catch { checks.push({ name: "registry", ok: false, detail: "Registry missing or unsafe; explicitly configure/load the control extension" }); }
     return { ok: checks.every(c => c.ok), checks };
   }
-  for (const [name, argv] of [["codex", [config.runtime.binary, "--version"]], ["herdr", ["herdr", "--version"]], ["git", ["git", "--version"]], ["gh", ["gh", "--version"]]] as const) {
-    const result = await run(argv, { timeoutMs: 10000 });
-    checks.push({ name, ok: result.code === 0 && (name !== "codex" || result.out === `codex-cli ${config.runtime.requiredVersion}`), detail: name === "codex" ? `requires ${config.runtime.requiredVersion}` : result.code === 0 ? "available" : "unavailable" });
+  for (const name of ["herdr", "git", "gh"] as const) {
+    const result = await run([name, "--version"], { timeoutMs: 10000 });
+    checks.push({ name, ok: result.code === 0, detail: result.code === 0 ? "available" : "unavailable" });
   }
   checks.push({ name: "cwd", ok: existsSync(config.defaultCwd), detail: "configured working directory" });
   try {
-    const runtime = await startCodex(config.runtime);
+    const binary = resolveManagedCodexBinary(config.runtime);
+    const requiredVersion = await managedCodexVersion(binary, config.runtime);
+    checks.push({ name: "codex", ok: true, detail: `detected ${requiredVersion}` });
+    const runtime = await startCodex({ ...config.runtime, binary, requiredVersion });
     try {
       const models = await runtime.session.models();
       for (const [role, selected] of Object.entries(config.runtime.roles)) {
@@ -51,6 +55,9 @@ export const doctor = async (config: DoriConfig): Promise<{ ok: boolean; checks:
       const account: any = await runtime.session.rpc.request("account/read", { refreshToken: false });
       checks.push({ name: "authentication", ok: account.account !== null || account.requiresOpenaiAuth === false, detail: account.account ? "configured" : "login may be required" });
     } finally { runtime.close(); await runtime.exited; }
-  } catch { checks.push({ name: "protocol", ok: false, detail: "initialization or model catalog unavailable" }); }
+  } catch {
+    if (!checks.some(check => check.name === "codex")) checks.push({ name: "codex", ok: false, detail: "configured executable or version unavailable" });
+    checks.push({ name: "protocol", ok: false, detail: "initialization or model catalog unavailable" });
+  }
   return { ok: checks.every(c => c.ok), checks };
 };

@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import type { DoriConfig } from "../config.ts";
 import { atomicJson, SerialQueue } from "../journal.ts";
 import { hostSocket, ipc, readJson, serviceSocket, socketDir } from "../ipc.ts";
-import { run } from "../run.ts";
+import { run, type Runner } from "../run.ts";
 import { safeEnvironment } from "./codex.ts";
 import { HerdrSession } from "./herdr.ts";
 import { quoteForPane } from "../launch.ts";
@@ -30,12 +30,29 @@ export const resolveCodexBinary = (binary: string, path = process.env.PATH): str
   if (!found) throw new Error("Configured Codex executable unavailable");
   return realpathSync(found);
 };
+// A managed backend and its TUI use one resolved executable per boot. If a
+// versioned installation was removed, use the configured stable CLI reference
+// (or the default command) without rewriting the operator's configuration.
+export const resolveManagedCodexBinary = (config: DoriConfig["runtime"]): string => {
+  try { return resolveCodexBinary(config.binary); }
+  catch (error) {
+    const missing = error instanceof Error && ("code" in error ? error.code === "ENOENT" : error.message === "Configured Codex executable unavailable");
+    const fallback = config.externalBinary ?? "codex";
+    if (!missing || fallback === config.binary) throw error;
+    return resolveCodexBinary(fallback);
+  }
+};
+export const managedCodexVersion = async (binary: string, config: DoriConfig["runtime"], runner: Runner = run): Promise<string> => {
+  const result = await runner([binary, "--version"], { timeoutMs: config.rpcTimeoutMs });
+  const version = /^codex-cli (\d+\.\d+\.\d+)$/.exec(result.out)?.[1];
+  if (result.code !== 0 || !version) throw new Error("Managed Codex executable did not report a supported version");
+  return version;
+};
 const tomlValue = (value: any): string => Array.isArray(value) ? `[${value.map(tomlValue).join(",")}]` : value && typeof value === "object" ? `{${Object.entries(value).map(([k,v])=>`${JSON.stringify(k)}=${tomlValue(v)}`).join(",")}}` : JSON.stringify(value);
-export const prepareBackend = (stateDir: string, boot: Bootstrap): { home: string; binary: string; args: string[]; role: { model: string; effort: string } } => {
+export const prepareBackend = (stateDir: string, boot: Bootstrap, binary = resolveManagedCodexBinary(boot.config.runtime)): { home: string; binary: string; args: string[]; role: { model: string; effort: string } } => {
   const context = backendHome(stateDir, boot.key), client = join(stateDir, "clients", boot.key);
   mkdirSync(context, { recursive: true, mode: 0o700 }); chmodSync(context, 0o700);
   const home = resolve(boot.config.runtime.settingsHome ?? process.env.CODEX_HOME ?? join(homedir(), ".codex"));
-  const binary = resolveCodexBinary(boot.config.runtime.binary);
   const selected = { ...boot.config.runtime.roles[boot.role], ...(boot.model ? { model: boot.model } : {}), ...(boot.effort ? { effort: boot.effort } : {}) };
   if (!selected.model || !selected.effort) throw new Error("Configure an explicit runtime role model and effort before launch");
   // Preserve the user's settings, tools, plugins, auth refresh and history in
@@ -71,15 +88,15 @@ export const runSessionHost = async (stateDir: string, key: string): Promise<voi
     catch (e) { if (!(e instanceof TypeError) && !(e instanceof DOMException)) throw e; }
     unlinkSync(socket);
   }
-  const { home, binary, args: overrides, role } = prepareBackend(stateDir, boot);
+  const binary = resolveManagedCodexBinary(config.runtime);
+  const binaryVersion = await managedCodexVersion(binary, config.runtime);
+  const { home, args: overrides, role } = prepareBackend(stateDir, boot, binary);
   // Legacy threads need an explicit handoff because their persisted developer
   // instructions can override current role settings. History is never copied.
   const checkpoint = join(stateDir, "hosts", `${key}.runtime.json`);
   const prior = existsSync(checkpoint) ? readJson<{ threadId: string; instance: string; held: boolean; goalWasActive: boolean; pausedGoal?: Goal; failures?: string[]; blockedNotice?: string; blockedCycle?: number }>(checkpoint) : undefined;
   if (prior?.instance === boot.instance && !boot.threadId) boot.threadId = prior.threadId;
   if (existsSync(endpoint)) unlinkSync(endpoint); // service proved the old owned PID stopped
-  const version = await run([binary, "--version"]);
-  if (version.code !== 0 || version.out !== `codex-cli ${config.runtime.requiredVersion}`) throw new Error("Codex version mismatch");
   const target = await run(["herdr", "pane", "get", boot.pane]);
   const pane = target.code === 0 ? JSON.parse(target.out).result.pane : null;
   if (pane?.pane_id !== boot.pane || !pane.tab_id || !pane.workspace_id || pane.agent) throw new Error("Target pane is not an available verified shell");
@@ -97,7 +114,7 @@ export const runSessionHost = async (stateDir: string, key: string): Promise<voi
     do { try { observer = await connectObserver(endpoint, config.runtime.rpcTimeoutMs); break; } catch { if (child.exitCode !== null) throw new Error(`Private backend exited during startup (${child.exitCode})`); await Bun.sleep(100); } } while (Date.now() < deadline);
     if (!observer) throw new Error("Private backend unavailable");
     const name = `dori-${key.replace(/[^a-z0-9_-]/g, "-").slice(0, 17)}-${boot.instance.slice(0, 6)}`;
-    const session = new HerdrSession(observer, run, config.runtime, boot.pane, name);
+    const session = new HerdrSession(observer, run, { ...config.runtime, binary, requiredVersion: binaryVersion }, boot.pane, name);
     phase("starting-herdr-tui");
     // Only paths are typed into the shell, never bootstrap tokens or credentials.
     await session.command(["pane", "run", boot.pane, `export CODEX_HOME=${quoteForPane(home)} PATH=${quoteForPane(join(stateDir, "clients", key))}:"$PATH"`]);
@@ -111,7 +128,7 @@ export const runSessionHost = async (stateDir: string, key: string): Promise<voi
       phase("waiting-startup-input");
       const result = await ipc<{ accepted: boolean }>(serviceSocket(stateDir), boot.hostToken, "host-starting", {
         key, instance: boot.instance, pane: boot.pane,
-        runtime: { kind: "codex", backend: "herdr-tui", threadId: boot.threadId, state: "starting", hostInstanceId: boot.instance, generation: boot.generation },
+        runtime: { kind: "codex", backend: "herdr-tui", threadId: boot.threadId, state: "starting", hostInstanceId: boot.instance, generation: boot.generation, binaryVersion },
       }, config.runtime.rpcTimeoutMs);
       if (!result.accepted) throw new Error("Startup lease revoked; dispatch remains held");
     });
@@ -120,7 +137,7 @@ export const runSessionHost = async (stateDir: string, key: string): Promise<voi
     const service = <T = any>(action: string, args: any) => ipc<T>(serviceSocket(stateDir), boot.hostToken, action, { ...args, key, instance: boot.instance }, config.runtime.rpcTimeoutMs);
     let snap: RuntimeSnapshot = await session.inspect(), closing = false, lastAck = Date.now();
     let stopResponse: Promise<void> = Promise.resolve(), stopResponseReady: (() => void) | undefined;
-    const runtime = (): RuntimeRef => ({ kind: "codex", backend: "herdr-tui", held: session.held, threadId: session.threadId, activeTurnId: snap.activeTurnId, state: snap.state, hostInstanceId: boot.instance, generation: boot.generation, binaryVersion: config.runtime.requiredVersion, model: role.model, effort: role.effort, lastHeartbeatAt: new Date().toISOString() });
+    const runtime = (): RuntimeRef => ({ kind: "codex", backend: "herdr-tui", held: session.held, threadId: session.threadId, activeTurnId: snap.activeTurnId, state: snap.state, hostInstanceId: boot.instance, generation: boot.generation, binaryVersion, model: role.model, effort: role.effort, lastHeartbeatAt: new Date().toISOString() });
     const server = Bun.serve({ unix: socket, async fetch(request) {
       if (request.headers.get("authorization") !== `Bearer ${boot.hostToken}`) return Response.json({ error: "Forbidden" }, { status: 403 });
       try {
