@@ -1,6 +1,7 @@
 import { constants, closeSync, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicJson } from "./journal.ts";
+import { deliveryReconciliation } from "./delivery-reconciliation.ts";
 import type { Runner } from "./run.ts";
 import type { RestartRecord } from "./lead-restart-coordinator.ts";
 import { connectOmp } from "./runtime/omp/client.ts";
@@ -25,7 +26,7 @@ export async function pinRestartProcess(target: OmpTarget, registryDir: string, 
 }
 async function herdr(runner: Runner, args: string[]) {
   const result = await runner(["herdr", ...args]);
-  if (result.code !== 0) throw new Error("Restart Herdr observation unavailable");
+  if (result.code !== 0) throw new Error(`Restart Herdr observation unavailable. ${deliveryReconciliation("lead")}`);
   return JSON.parse(result.out).result;
 }
 export async function restartProcessExited(record: RestartRecord, runner: Runner): Promise<boolean> {

@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DoriConfig } from "../config.ts";
 import { DeliveryDeferred } from "../mailbox.ts";
+import { deliveryReconciliation } from "../delivery-reconciliation.ts";
 import { run, type Runner } from "../run.ts";
 import { connectOmp } from "./omp/client.ts";
 import { discoverOmp } from "./omp/launcher.ts";
@@ -56,7 +57,7 @@ export const callOmp = async (target: OmpTarget, action: string, args: any, conf
     if (action === "interaction-response-status") return await controller.interactionResponseStatus(args.operationId);
     if (action === "input") {
       const snap = await controller.inspect();
-      if (snap.held || snap.goal?.status === "paused" || !["idle", "running"].includes(snap.state) || !snap.capabilities.input || !snap.capabilities.durableReceipts) throw new DeliveryDeferred("OMP is held or not ready for durable input");
+      if (snap.held || snap.goal?.status === "paused" || !["idle", "running"].includes(snap.state) || !snap.capabilities.input || !snap.capabilities.durableReceipts) throw new DeliveryDeferred(`OMP is held or not ready for durable input. ${deliveryReconciliation(target.laneKey, args.operationId)}`);
       try {
         const { receipt } = await controller.input(args.text, args.operationId);
         if (!validReceipt(receipt, target, args.operationId, payloadHash(args.text))) throw new Error("Invalid OMP delivery receipt");

@@ -169,6 +169,29 @@ test("real Mailbox deduplicates supervision before and after the stale threshold
  expect(inbox.list().filter(row => row.text.includes("No recent"))).toHaveLength(1);
 });
 
+test("observation and host hold notices identify the affected lane's last durable operation", async () => {
+ const s = new DoriService({ ...defaultConfig(), stateDir: state.dir }, fakeRunner(newWorld()));
+ await s.registry.write(lane);
+ await s.registry.write({ ...lane, key: "no-input" });
+ const mail = { target: lane.key, text: "work", state: "unknown", at: "2026-01-02T00:00:00.000Z" } as const;
+ s.inbox.put({ ...mail, id: "latest" });
+ s.inbox.put({ ...mail, id: "older", at: lane.openedAt });
+ s.inbox.put({ ...mail, id: "unrelated", target: "lead", at: "2026-01-03T00:00:00.000Z" });
+ s.deps.runtime.inspect = async () => { throw new Error("host unavailable"); };
+
+ await s.tick();
+
+ const notices = await s.handle("mail-list", {}, { role: "admin" }) as { inbox: import("../src/mailbox.ts").Mail[] };
+ const heard = Date.parse(lane.openedAt);
+ const find = (id: string) => notices.inbox.find(row => row.id === id)?.metadata;
+ expect(find(`supervision:${lane.key}:host1:${heard}:unavailable:none:stale`)).toEqual({
+  type: "supervision", key: lane.key, heard, state: "unavailable", operationId: "latest",
+ });
+ expect(find(`host-unreachable:${lane.key}:host1`)).toEqual({ type: "host-unreachable", key: lane.key, operationId: "latest" });
+ expect(find("host-unreachable:no-input:host1")).toEqual({ type: "host-unreachable", key: "no-input" });
+ expect(s.inbox.get("latest")?.state).toBe("unknown");
+});
+
 test("one failed supervision append does not starve another lane", async () => {
  const { Mailbox } = await import("../src/mailbox.ts");
  const d = depsFor(newWorld(), clock, state.dir); await d.registry.write(lane); await d.registry.write({ ...lane, key: "other-lane" }); clock.at += 60 * 60000;

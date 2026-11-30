@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { deliveryReconciliation } from "../delivery-reconciliation.ts";
 import type { RuntimeConfig, RoleConfig } from "../config.ts";
 import type { Clock, Runner } from "../run.ts";
 import { realClock } from "../run.ts";
@@ -149,7 +150,7 @@ export class HerdrSession {
     return { threadId: this.threadId, state, activeTurnId: active[0]?.id, goal };
   }
   async input(text: string, id: string): Promise<{ turnId: string }> {
-    if (this.held || this.stopping) throw new Error("Runtime dispatch is held");
+    if (this.held || this.stopping) throw new Error(`Runtime dispatch is held. ${deliveryReconciliation("the affected lane", id)}`);
     const snap = await this.inspect();
     if (!["idle", "running"].includes(snap.state)) throw new Error(`Runtime ${snap.state}`);
     const marked = operationText(text, id);

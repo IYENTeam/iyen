@@ -20,13 +20,14 @@ import { sampleHost, guardTick } from "./host-guard.ts";
 import { canLaunch } from "./routing.ts";
 import { run, realClock, type Runner } from "./run.ts";
 import { backendSocket, bootstrapPath, type Bootstrap } from "./runtime/session-host.ts";
-import type { RuntimeInputReceipt, ExternalHoldCode, RuntimeControl, RuntimeRef, RuntimeSnapshot } from "./runtime/types.ts";
+import type { RuntimeInputReceipt, ExternalHoldCode, ExternalHoldReason, RuntimeControl, RuntimeRef, RuntimeSnapshot } from "./runtime/types.ts";
 import { WorkTimers } from "./work.ts";
 import { RequestWorklog } from "./worklog.ts";
 import { Checkpoints } from "./checkpoints.ts";
 import { Lessons, lessonRepository } from "./lessons.ts";
 import { recordReport } from "./reports.ts";
 import { supervisionTick } from "./supervision.ts";
+import { deliveryReconciliation } from "./delivery-reconciliation.ts";
 import { turnFailure } from "./turn-failure.ts";
 import { DeliveryDeferred, Mailbox, postHook, type Mail } from "./mailbox.ts";
 import { ExternalCurrentSession, ExternalSessionError, discoverExternal, observeExternal, sharedDaemon, THREAD_UUID, type Attachment as CodexAttachment } from "./runtime/external-current-session.ts";
@@ -115,12 +116,12 @@ export class DoriService {
         const lane = await this.registry.read(key);
         if (lane) assertLaneRuntime(lane);
         if (key === "lead" && this.leadRestarts.hasActive()) throw new DeliveryDeferred("Lead restart fences native input");
-        if (!lane || lane.dispatchBlocked || statusOf(lane) === "closed") throw new Error("Lane dispatch is blocked");
+        if (!lane || lane.dispatchBlocked || statusOf(lane) === "closed") throw new Error(`Lane dispatch is blocked. ${deliveryReconciliation(key, operationId)}`);
         const mail = this.putInbox({ id: operationId, target: key, text, thread: lane.thread, state: "queued", at: new Date().toISOString() });
         if (lane.runtime?.backend === "external-current-session") {
           if (mail.attachmentInstance && mail.attachmentInstance !== lane.runtime.hostInstanceId) throw new DeliveryDeferred("Mail belongs to a previous lead attachment");
           if (this.attachment(lane).excludedInboxIds.includes(mail.id)) throw new DeliveryDeferred("Historical mail is held for explicit reconciliation");
-          if (mail.state === "queued" && !["idle", "running"].includes((await call<RuntimeSnapshot>(key, "inspect")).state)) throw new DeliveryDeferred("Attached session requires approval or input; dispatch held");
+          if (mail.state === "queued" && !["idle", "running"].includes((await call<RuntimeSnapshot>(key, "inspect")).state)) throw new DeliveryDeferred(`Attached session requires approval or input; dispatch held. ${deliveryReconciliation(key, operationId)}`);
           if (mail.state === "queued") this.inbox.mark(mail.id, { attachmentInstance: lane.runtime.hostInstanceId });
         }
         if (lane.runtime?.kind === "omp") {
@@ -249,7 +250,8 @@ export class DoriService {
     const ext = lead?.runtime?.external;
     const delivery = { state: !lead ? "missing" : ext?.detachedAt || lead.runtime?.state === "stopped" ? "detached" : lead.dispatchBlocked || lead.runtime?.held ? "held" : lead.runtime?.state === "idle" ? "ready" : "busy",
       threadId: lead?.runtime?.threadId, observedState: lead?.runtime?.state, blocked: Boolean(lead?.dispatchBlocked),
-      firstCause: ext?.firstHoldReason ?? ext?.holdReason ?? null, latestCause: ext?.latestHoldReason ?? ext?.holdReason ?? null,
+      firstCause: this.describeExternalHold(ext?.firstHoldReason ?? ext?.holdReason) ?? null,
+      latestCause: this.describeExternalHold(ext?.latestHoldReason ?? ext?.holdReason) ?? null,
       retry: ext?.reconnect ?? null, handoffPending: existsSync(this.activeHandoffPath()) };
     const queue = { queued: queued.length, unknown: rows.filter(row => row.state === "unknown").length, sending: rows.filter(row => row.state === "sending").length,
       oldestQueuedAt: oldest === undefined ? null : new Date(oldest).toISOString(), oldestQueuedAgeMs: oldest === undefined ? null : Math.max(0, this.deps.clock.now() - oldest) };
@@ -294,6 +296,17 @@ export class DoriService {
   private putInbox(mail: Mail): Mail {
     return this.inbox.put(mail.target === "lead" ? { ...mail,
       attachmentInstance: this.leadRestarts.intakeInstance(mail.attachmentInstance ?? this.intakeScope.getStore() ?? this.captureIntakeInstance()) } : mail);
+  }
+  private lastInputOperationId(key: string): string | undefined {
+    return this.inbox.list().reduce<Mail | undefined>((latest, row) =>
+      row.target === key && (!latest || row.at >= latest.at) ? row : latest, undefined)?.id;
+  }
+  private describeExternalHold(reason: ExternalHoldReason | undefined): ExternalHoldReason | undefined {
+    return reason && { ...reason, message: `${reason.message}\n${deliveryReconciliation("lead", this.lastInputOperationId("lead"))}` };
+  }
+  private putDeliveryNotice(mail: Mail): Mail {
+    // A notice's lookup hint is a snapshot, not part of its durable dedup key.
+    return this.inbox.get(mail.id) ?? this.putInbox(mail);
   }
   private putFailure(mail: Mail): Mail {
     const owned: OwnedFailure = { ...mail, leadIntakeInstance: this.intakeScope.getStore() ?? this.captureIntakeInstance() };
@@ -798,7 +811,7 @@ export class DoriService {
     }
     const pending = this.pendingHandoff();
     if (pending) {
-      if (action !== "inspect") throw new DeliveryDeferred("Recorded lead handoff is incomplete; dispatch held");
+      if (action !== "inspect") throw new DeliveryDeferred(`Recorded lead handoff is incomplete; dispatch held. ${deliveryReconciliation(lane.key, args.operationId)}`);
       await this.finishHandoff(pending, true); lane = await this.lane("lead");
     }
     let saved: Attachment;
@@ -809,7 +822,7 @@ export class DoriService {
       const recovered = await this.reconnectExternal(lane, saved);
       if (recovered) return recovered;
     }
-    if (action === "input" && lane.dispatchBlocked) throw new DeliveryDeferred("Attached lead dispatch is held");
+    if (action === "input" && lane.dispatchBlocked) throw new DeliveryDeferred(`Attached lead dispatch is held. ${deliveryReconciliation(lane.key, args.operationId)}`);
     let connected = false;
     try {
       return await this.externalTransport.observe(this.runner, this.config.runtime, { ...saved, binaryVersion: saved.binaryVersion ?? lane.runtime?.binaryVersion }, async observer => {
@@ -848,7 +861,7 @@ export class DoriService {
     };
     try {
       const current = await assertCurrent();
-      if (action === "input" && (current.dispatchBlocked || epoch.excludedInboxIds.includes(args.operationId))) throw new DeliveryDeferred("OMP lead held for reconciliation");
+      if (action === "input" && (current.dispatchBlocked || epoch.excludedInboxIds.includes(args.operationId))) throw new DeliveryDeferred(`OMP lead held for reconciliation. ${deliveryReconciliation(lane.key, args.operationId)}`);
       // Do not hold the cross-process binding fence while the native receipt waits.
       // The dispatch queue fences attachment/handoff; hold uses independent service gates.
       const result = await callOmp(target, action, args, this.config, this.runner);
@@ -944,7 +957,11 @@ export class DoriService {
     const inputReady = identityVerified && !current.dispatchBlocked &&
       (current.runtime?.kind === "omp" ? snap?.inputReady === true && !this.pendingHandoff() &&
         !this.inbox.list().some(row => row.target === lane.key && row.attachmentInstance === current.runtime?.hostInstanceId && ["sending", "unknown"].includes(row.state)) : snap?.state === "idle");
-    return { ...current, mode: "external-current-session", bridge: current.runtime?.external?.bridge, identityVerified,
+    const external = current.runtime?.external;
+    const runtime = external && { ...current.runtime, external: { ...external,
+      holdReason: this.describeExternalHold(external.holdReason), firstHoldReason: this.describeExternalHold(external.firstHoldReason),
+      latestHoldReason: this.describeExternalHold(external.latestHoldReason) } };
+    return { ...current, runtime: runtime ?? current.runtime, mode: "external-current-session", bridge: external?.bridge, identityVerified,
       verifiedIdentity: identityVerified ? { threadId: current.runtime?.threadId, pane: current.pane, cwd: current.cwd, model: current.runtime?.model, effort: current.runtime?.effort } : null,
       inputReady, readiness: !stillAttached ? "detached" : !identityVerified || current.dispatchBlocked ? "held" : inputReady ? "ready" : "busy" };
   }
@@ -1203,14 +1220,18 @@ export class DoriService {
     throw new Error("Forbidden");
   }
   handle(action: string, args: any, caller: Caller): Promise<any> {
-    return this.withIntake(() => this.handleScoped(action, args, caller));
+    return this.withIntake(() => this.handleScoped(action, args, caller)).catch(error => {
+      if (!(error instanceof ExternalSessionError)) throw error;
+      const hint = deliveryReconciliation("lead", this.lastInputOperationId("lead"));
+      throw new ExternalSessionError(error.code, `${error.message}\n${hint}`, error.evidence);
+    });
   }
   private async handleScoped(action: string, args: any, caller: Caller): Promise<any> {
     if (!args || typeof args !== "object") throw new Error("Expected args object");
     if (this.leadRestarts.hasActive() && !["lead-restart", "lead-restart-status", "status", "health", "tick", "mail-list", "can-launch"].includes(action) &&
       (this.blocksPendingMutation(action, args, caller) || ["lead-handoff", "lead-activate", "approval-respond"].includes(action))) throw new Error("Lead restart incomplete; lead mutation held");
     if (this.stopping) throw new Error("Service stopping");
-    if (action !== "lead-reconnect" && this.pendingHandoff() && this.blocksPendingMutation(action, args, caller)) throw new Error("Lead handoff incomplete; mutations are held until its recorded operation finishes");
+    if (action !== "lead-reconnect" && this.pendingHandoff() && this.blocksPendingMutation(action, args, caller)) throw new Error(`Lead handoff incomplete; mutations are held until its recorded operation finishes. ${deliveryReconciliation("lead", this.lastInputOperationId("lead"))}`);
     if (caller.instance) {
       const lead = await this.lane("lead");
       const pending = this.pendingHandoff();
@@ -1224,7 +1245,7 @@ export class DoriService {
         };
         throw new Error("Stale lead capability. Run `dori status lead` as the operator for this profile and use its current bridge.");
       }
-      if (pending && !["health", "status"].includes(action)) throw new Error("Lead handoff incomplete; dispatch held");
+      if (pending && !["health", "status"].includes(action)) throw new Error(`Lead handoff incomplete; dispatch held. ${deliveryReconciliation(lead.key, this.lastInputOperationId(lead.key))}`);
     }
     if (action === "health") {
       if (caller.role !== "admin" && !(caller.role === "lead" && caller.key === "lead" && caller.instance)) throw new Error("Health requires operator or current scoped lead capability");
@@ -1706,7 +1727,7 @@ Reply naturally to messages directed to Iyen. This conversation does not grant l
       once("failures", () => this.notifyFailures()),
       once("done", () => watchTick(this.deps).then(lines => lines.forEach(l => console.log(l)))),
       once("freshness", () => freshnessTick(this.deps, process.env.HOME ?? "")),
-      once("supervision", () => supervisionTick(this.deps, mail => this.putInbox(mail))),
+      once("supervision", () => supervisionTick(this.deps, mail => this.putDeliveryNotice(mail), key => this.lastInputOperationId(key))),
       once("runtime-health", async () => {
         for (const lane of await this.registry.open()) {
           if (isRemovedOmpLane(lane) || !lane.runtime || lane.runtime.state === "stopped" || lane.cleanupFence) continue;
@@ -1715,7 +1736,12 @@ Reply naturally to messages directed to Iyen. This conversation does not grant l
           const timeout = lane.runtime.state === "starting" ? Math.max(this.config.runtime.heartbeatTimeoutMs, this.config.runtime.startupTimeoutMs + 10_000) : this.config.runtime.heartbeatTimeoutMs;
           if (age <= timeout || lane.holdReason === "recovery") continue;
           await this.registry.update(lane.key, l => ({ ...l, dispatchBlocked: true, holdReason: l.holdReason ?? "recovery", runtime: l.runtime && { ...l.runtime, state: "recovering" } }));
-          if (lane.role !== "lead") this.putInbox({ id: `host-unreachable:${lane.key}:${lane.runtime.hostInstanceId}`, target: "lead", text: `Host unreachable for ${lane.key}; dispatch held. Reconcile before recovery.`, state: "queued", at: new Date().toISOString() });
+          if (lane.role !== "lead") {
+            const operationId = this.lastInputOperationId(lane.key);
+            this.putDeliveryNotice({ id: `host-unreachable:${lane.key}:${lane.runtime.hostInstanceId}`, target: "lead",
+              text: `Host unreachable for ${lane.key}; dispatch held. ${deliveryReconciliation(lane.key, operationId)}`,
+              metadata: { type: "host-unreachable", key: lane.key, ...(operationId ? { operationId } : {}) }, state: "queued", at: new Date().toISOString() });
+          }
         }
       }),
       once("inbox", async () => {
