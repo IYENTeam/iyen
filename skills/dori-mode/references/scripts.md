@@ -49,6 +49,7 @@ Managed MCP clients use `dori_runtime.control` actions `work-start` (`title,tags
 
 
 - serve: one state writer, socket owner, monitor supervisor. A second owner is refused.
+- `dori health`: Reports event monitor liveness (`events.live`), whether the saved lead pane was found (`target.verified` and `target.paneMissing`), and manual recovery commands in `next`.
 - lead / lead-attach --thread-id UUID --pane ID --cwd DIR: attach the verified current Codex session as the lead. Returns its absolute generation-scoped bridge. No new lead TUI or backend is created. Repeating the same identity is idempotent.
 - lead-detach --thread-id UUID: detach only the expected lead, revoke its bridge, and preserve the user session and daemon.
 - After a supported daemon update, repeat lead-attach for the same UUID, pane, cwd and socket. It verifies the new binary/version while preserving attachment credentials, historical exclusions and eligible queued messages. Unknown delivery is never replayed. Public runtime.external.holdReason explains a hold; the ingress adapter's internal ACK confirms storage, not receipt by the lead.

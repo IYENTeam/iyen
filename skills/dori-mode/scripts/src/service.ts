@@ -14,6 +14,7 @@ import { freshnessTick } from "./freshness.ts";
 import { deadPaneTick } from "./dead-panes.ts";
 import { createLaneTerminal, isHcTerminal } from "./runtime/hc-panes.ts";
 import { startLaneEvents, type LaneEventSource } from "./lane-events.ts";
+import { panePresence } from "./panes.ts";
 import { syncRegistry } from "./sync.ts";
 import { sampleHost, guardTick } from "./host-guard.ts";
 import { canLaunch } from "./routing.ts";
@@ -215,6 +216,7 @@ export class DoriService {
     this.phase = "ready"; this.writeHealth();
   }
   private healthSnapshot: Record<string, unknown> = {};
+  private laneEvents?: Pick<LaneEventSource, "live">;
   private writeHealth(): void {
     const value = { schemaVersion: 1, phase: this.phase, pid: process.pid, startedAt: this.startedAt, updatedAt: new Date().toISOString(), replay: this.replay, ...this.healthSnapshot };
     // Progress callbacks and idle observations need not rewrite identical state.
@@ -223,6 +225,7 @@ export class DoriService {
     atomicJson(join(this.config.stateDir, "service-health.json"), value); this.lastHealth = fingerprint;
   }
   setPhase(phase: ServicePhase): void { this.phase = phase; this.writeHealth(); }
+  setLaneEvents(source: Pick<LaneEventSource, "live">): void { this.laneEvents = source; }
   setIngressProcess(id: string, process: "starting" | "running" | "stopped" | "failed"): void {
     this.ingressHealth.set(id, { ...this.ingressHealth.get(id), process });
     this.healthSnapshot = { ...this.healthSnapshot, ingress: this.ingressStatus() }; this.writeHealth();
@@ -244,8 +247,15 @@ export class DoriService {
     const queue = { queued: queued.length, unknown: rows.filter(row => row.state === "unknown").length, sending: rows.filter(row => row.state === "sending").length,
       oldestQueuedAt: oldest === undefined ? null : new Date(oldest).toISOString(), oldestQueuedAgeMs: oldest === undefined ? null : Math.max(0, this.deps.clock.now() - oldest) };
     const target = readWatchTarget(this.config.stateDir);
+    // Leave time for the launcher and operator health RPC deadlines.
+    const presence = target ? await panePresence(this.runner, target.binding.pane, Math.min(this.config.runtime.rpcTimeoutMs, 750)) : "unverified";
+    const events = { live: this.laneEvents?.live ?? false };
+    const paneMissing = presence === "missing";
+    const next: string[] = [];
+    if (!events.live) next.push("dori serve");
+    if (paneMissing) next.push("dori lead-attach --thread-id <UUID> --pane <ID> --cwd <DIR>");
     this.healthSnapshot = { delivery, queue, restart: this.leadRestarts.active() ? this.leadRestarts.status(this.leadRestarts.active()!.operationId) : null,
-      ingress: this.ingressStatus(), target: target ? { binding: target.binding, deliberateHold: target.deliberateHold, handoffPending: target.handoffPending, verified: false, source: "saved-binding" } : null }; this.writeHealth();
+      ingress: this.ingressStatus(), events, next, target: target ? { binding: target.binding, deliberateHold: target.deliberateHold, handoffPending: target.handoffPending, verified: presence === "present", paneMissing, source: "saved-binding" } : null }; this.writeHealth();
     return { ...readJson<any>(join(this.config.stateDir, "service-health.json")), serviceReachable: true, sampledAt: new Date().toISOString() };
   }
   private activeHandoffPath(): string { return join(this.config.stateDir, "attachments", "handoff.json"); }
@@ -1740,6 +1750,7 @@ const serveService = async (config: DoriConfig): Promise<void> => {
   let stopping = false;
   const timer = setInterval(() => { void service.tick(); }, 1000);
   const laneEvents: LaneEventSource = await startLaneEvents(service.registry);
+  service.setLaneEvents(laneEvents);
   const guard = { alerting: false }; let guardBusy = false;
   const monitor = setInterval(() => {
     if (guardBusy) return; guardBusy = true;

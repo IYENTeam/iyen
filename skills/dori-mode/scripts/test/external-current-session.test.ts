@@ -46,6 +46,7 @@ function fixture() {
       }
       if (argv[1] === "agent" && argv[2] === "get") { if (++getCount >= driftAtGet) agent.agent_session.value = otherId; return ok({ result: { agent } }); }
       if (argv[1] === "agent" && argv[2] === "list") return ok({ result: { agents: [agent] } });
+      if (argv[1] === "pane" && argv[2] === "get" && argv[3] === agent.pane_id) return ok({ result: { pane: agent } });
       if (argv[1] === "pane" && argv[2] === "list") return ok({ result: { panes: [agent] } });
     }
     if (argv.slice(1).join(" ") === "app-server daemon version") { if (unavailable) throw new Error("Bearer private-token /private/socket"); return ok({ status: "running", cliVersion, appServerVersion: serverVersion, socketPath: reportedSocket }); }

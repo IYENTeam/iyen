@@ -129,6 +129,8 @@ test("current-session CLI attaches a busy existing lead, scopes controls, delive
   let logs=await start();
   const attached=await exec([process.execPath,cli,"lead-attach","--thread-id",threadId,"--pane","current:p","--cwd",state.dir]);expect(attached.code).toBe(0);
   const first=JSON.parse(attached.out),bridge=first.bridge;expect(first.lead).toMatchObject({identityVerified:true,readiness:"busy",runtime:{model:"existing-model",effort:"high",threadId}});
+  const health=await exec([process.execPath,cli,"health"]);expect(health.code).toBe(0);
+  expect(JSON.parse(health.out)).toMatchObject({serviceReachable:true,events:{live:true},target:{verified:true,paneMissing:false},next:[]});
   const scoped=await exec([bridge,"status","lead"]);expect(scoped.code).toBe(0);expect(JSON.parse(scoped.out).bridge).toBe(bridge);
   const repeat=await exec([process.execPath,cli,"lead","--thread-id",threadId,"--pane","current:p","--cwd",state.dir]);expect(repeat.code).toBe(0);expect(JSON.parse(repeat.out)).toMatchObject({reused:true,bridge});
   const saved=readJson<any>(join(state.dir,"attachments/lead.json")),token=readJson<any>(join(state.dir,"control.json")).token;
@@ -174,7 +176,7 @@ test("current-session CLI attaches a busy existing lead, scopes controls, delive
   const observer=await connectObserver(socketPath,500);try{expect((await observer.read<any>("thread/read",{threadId})).thread.id).toBe(threadId);}finally{observer.close();}
   const calls=readFileSync(join(state.dir,"external-codex-calls.jsonl"),"utf8").trim().split("\n").map(l=>JSON.parse(l));
   expect(calls.filter(a=>a[0]==="queue"&&a[1]!=="--help")).toHaveLength(0);expect(calls.every(a=>a.join(" ")==="app-server daemon version"||a[0]==="queue")).toBe(true);
-  const herdrCalls=readFileSync(join(state.dir,"fixture-herdr-calls.jsonl"),"utf8").trim().split("\n").map(l=>JSON.parse(l));expect(herdrCalls.every(a=>a[0]==="agent"&&["get","prompt"].includes(a[1]))).toBe(true);expect(herdrCalls.filter(a=>a[1]==="prompt")).toEqual([["agent","prompt","current:p",operationText("literal owner message","ingress")],["agent","prompt","current:p",operationText("fixture-fail-auth","failed-owner-input")]]);
+  const herdrCalls=readFileSync(join(state.dir,"fixture-herdr-calls.jsonl"),"utf8").trim().split("\n").map(l=>JSON.parse(l));expect(herdrCalls.every(a=>(a[0]==="agent"&&["get","prompt"].includes(a[1]))||a.join(" ")==="pane get current:p")).toBe(true);expect(herdrCalls.filter(a=>a[1]==="prompt")).toEqual([["agent","prompt","current:p",operationText("literal owner message","ingress")],["agent","prompt","current:p",operationText("fixture-fail-auth","failed-owner-input")]]);
   daemon!.kill("SIGTERM");await daemon!.exited;expect(await logs.err).toBe("");
  }finally{daemon?.kill();if(daemon)await daemon.exited;server.stop(true);state.done();}
 },30000);

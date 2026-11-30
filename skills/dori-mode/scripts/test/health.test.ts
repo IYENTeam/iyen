@@ -12,8 +12,10 @@ test("startup fallback exposes progress, never confirms RPC readiness or arbitra
     const result = readStartupHealth(state.dir);
     expect(result).toMatchObject({ serviceReachable: false, phase: "replaying", processAlive: true, replay: { records: 500000, lanes: 3 } });
     expect(JSON.stringify(result)).not.toMatch(/private-token|untrusted extra/);
-    atomicJson(join(state.dir, "service-health.json"), { pid: process.pid, phase: "ready" });
-    expect(readStartupHealth(state.dir)).toMatchObject({ serviceReachable: false, phase: "unavailable", recordedPhase: "ready" });
+    atomicJson(join(state.dir, "service-health.json"), { pid: process.pid, phase: "ready", events: { live: true }, target: { verified: true, paneMissing: false }, next: [] });
+    const unavailable = readStartupHealth(state.dir);
+    expect(unavailable).toMatchObject({ serviceReachable: false, phase: "unavailable", recordedPhase: "ready" });
+    for (const field of ["events", "target", "next"]) expect(unavailable).not.toHaveProperty(field);
     atomicJson(join(state.dir, "service.lock"), { pid: process.pid + 1 });
     atomicJson(join(state.dir, "service-health.json"), { pid: process.pid, phase: "replaying" });
     expect(readStartupHealth(state.dir)).toMatchObject({ phase: "unavailable", processAlive: false });

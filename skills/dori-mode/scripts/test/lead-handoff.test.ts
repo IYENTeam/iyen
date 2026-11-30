@@ -28,6 +28,7 @@ function fixture() {
     const ok = (result: unknown) => ({ code: 0, out: JSON.stringify(result), err: "" });
     if (argv[1] === "app-server") { if (unavailable) throw new Error("Bearer private-token"); return ok({ status: "running", cliVersion: "0.200.0", appServerVersion: "0.200.0", socketPath }); }
     if (argv[1] === "queue" && argv[2] === "--help") return { code: 0, out: "queue --thread <UUID> --message <TEXT>", err: "" };
+    if (argv[0] === "herdr" && argv[1] === "pane" && argv[2] === "get" && ["old:pane", "new:pane"].includes(argv[3] ?? "")) return ok({ result: { pane: { pane_id: argv[3] } } });
     if (argv[0] === "herdr" && argv[1] === "agent" && argv[2] === "get") {
       const target = argv[3] === "new:pane";
       return ok({ result: { agent: { agent: "codex", pane_id: argv[3], agent_status: busy ? "working" : "idle", agent_session: { agent: "codex", kind: "id", value: target && !invalid ? threadId : fromThreadId } } } });

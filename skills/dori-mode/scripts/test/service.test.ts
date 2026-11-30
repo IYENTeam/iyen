@@ -166,6 +166,7 @@ async function externalFixture(notifications = false) {
  const { ExternalSessionError, sharedDaemon } = await import("../src/runtime/external-current-session.ts");
  const threadId="11111111-1111-4111-8111-111111111111", pane="test:pane", socketPath=join(state.dir,"exact-daemon.sock");
  let version="0.200.0", offline=false, identity=threadId, reportedSocket=socketPath, accept=true;
+ let paneError: string | undefined;
  let threadStatus:any={type:"idle"}, agentStatus="idle";
  const calls:string[][]=[],turns:any[]=[];
  const observer={close(){},async read<T>(method:string):Promise<T>{
@@ -176,6 +177,10 @@ async function externalFixture(notifications = false) {
   if(argv[0]==="notify")return {code:0,err:"",out:""};
   if(argv[1]==="app-server") {if(offline)throw new Error("Bearer secret-token /private/socket");return {code:0,err:"",out:JSON.stringify({status:"running",cliVersion:version,appServerVersion:version,socketPath:reportedSocket})};}
   if(argv[1]==="queue"&&argv[2]==="--help")return {code:0,err:"",out:"queue --thread <ID> --message <TEXT>"};
+  if(argv[0]==="herdr"&&argv[1]==="pane"&&argv[2]==="get"&&argv[3]===pane){
+   if(paneError)return {code:1,out:"",err:JSON.stringify({error:{code:paneError}})};
+   return {code:0,err:"",out:JSON.stringify({result:{pane:{pane_id:pane}}})};
+  }
   if(argv[0]==="herdr"&&argv[2]==="prompt"){
    if(accept){const item={type:"userMessage",content:[{type:"text",text:argv[4]}]},active=turns.find(turn=>turn.status==="inProgress");if(active)active.items.push(item);else turns.push({id:`turn-${turns.length}`,status:"completed",items:[item]});}
    return {code:0,err:"",out:"submitted"};
@@ -199,7 +204,7 @@ async function externalFixture(notifications = false) {
  const args={threadId,pane,cwd:state.dir};
  await s.handle("lead-attach",args,{role:"admin"});
  const attachment=()=>readJson<any>(join(state.dir,"attachments/lead.json"));
- return {args,calls,clock,config,runner,transport,attachment,turns,
+ return {args,calls,clock,config,runner,transport,attachment,turns,paneError(code:string){paneError=code;},
   busy(){threadStatus={type:"active",activeFlags:[]};agentStatus="working";turns.push({id:"running-turn",status:"inProgress",items:[]});},
   status(value:string){agentStatus=value;if(value==="idle"||value==="done"){threadStatus={type:"idle"};for(const turn of turns)turn.status="completed";}},
   waiting(flag:string){threadStatus={type:"active",activeFlags:[flag]};},noReceipt(){accept=false;},
@@ -383,6 +388,34 @@ test("health reports sanitized causes, queue age and ingress evidence without cr
  expect(sampledStable).toEqual(stable);expect(health.serviceReachable).toBe(true);
  expect(Number.isFinite(Date.parse(firstSample))).toBe(true);expect(Date.parse(secondSample)).toBeGreaterThan(Date.parse(firstSample));
  await expect(s.handle("health",{},{role:"lane",key:lane.key})).rejects.toThrow("Health requires");
+});
+
+test("health reports a stopped event source even without a saved binding",async()=>{
+ expect(await s.handle("health",{},{role:"admin"})).toMatchObject({events:{live:false},target:null,next:["dori serve"]});
+});
+
+test("health samples event liveness and checks the saved pane without repairing it",async()=>{
+ const h=await externalFixture(), binding=h.attachment(), events={live:true};
+ s.setLaneEvents(events);
+ const before=h.calls.length;
+ expect(await s.handle("health",{},{role:"admin"})).toMatchObject({events:{live:true},target:{verified:true,paneMissing:false},next:[]});
+ expect(h.calls.slice(before)).toEqual([["herdr","pane","get",h.args.pane]]);
+
+ events.live=false;
+ h.paneError("pane_not_found");
+ const next=["dori serve","dori lead-attach --thread-id <UUID> --pane <ID> --cwd <DIR>"];
+ const failed={events:{live:false},target:{verified:false,paneMissing:true},next};
+ expect(await s.handle("health",{},{role:"admin"})).toMatchObject(failed);
+ expect(readJson(join(state.dir,"service-health.json"))).toMatchObject(failed);
+ expect(h.calls.slice(before+1)).toEqual([["herdr","pane","get",h.args.pane]]);
+ expect(h.attachment()).toEqual(binding);
+});
+
+test("health does not recommend reattachment when pane lookup is inconclusive",async()=>{
+ const h=await externalFixture();
+ s.setLaneEvents({live:true});
+ h.paneError("connection_failed");
+ expect(await s.handle("health",{},{role:"admin"})).toMatchObject({events:{live:true},target:{verified:false,paneMissing:false},next:[]});
 });
 
 test("failed normal observation followed by successful exact rebind is bounded to one recovery",async()=>{
