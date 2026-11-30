@@ -117,7 +117,7 @@ test("stop receipt waits for owned backend exit, and a timeout remains unconfirm
 
 for (const blocked of [false,true]) test(`first-launch identity and startup input (${blocked}) wait without replaying handshake`,async()=>{
  const state=withState();try{
-  const h=harness(blocked),read=h.observer.read;let first=true,polls=0,metadataTransient=true,mcpTransient=true;
+  const h=harness(blocked),read=h.observer.read;const readinessErrors = ["list_turns is not supported yet", "list_items is not supported yet", "Method not found"];let polls=0,metadataTransient=true,mcpTransient=true;
   const rollout=join(state.dir,"rollout.jsonl");writeFileSync(rollout,JSON.stringify({type:"session_meta",payload:{id:"t1"}})+"\n"+JSON.stringify({type:"turn_context",payload:{turn_id:"receipt-turn",approval_policy:"on-request",sandbox_policy:{type:"workspace-write"}}})+"\n");
   h.session.threadId="";
   h.observer.read=async(method,params)=>{
@@ -126,7 +126,7 @@ for (const blocked of [false,true]) test(`first-launch identity and startup inpu
    if(method==="mcpServerStatus/list")return {data:[{name:"dori_runtime",runtimeStatus:"connected",tools:{control:{}}}]} as any;
    if(method==="thread/read"&&metadataTransient){metadataTransient=false;throw new RpcError("thread metadata flush pending");}
    if(method==="thread/read")return {thread:{id:"t1",path:rollout,cwd:state.dir,modelProvider:"openai",model:"test",reasoningEffort:"medium",status:{type:"idle"}}} as any;
-   if(method==="thread/turns/list"&&first){first=false;throw new RpcError("list_turns is not supported yet", -32601);}
+   if(method==="thread/turns/list"&&readinessErrors.length)throw new RpcError(readinessErrors.shift()!, -32601);
    if(method==="thread/turns/list"&&++polls<4){const result:any=await read(method,params);return {...result,data:result.data.map((t:any)=>({...t,status:"inProgress"}))};}
    return read(method,params);
   };

@@ -5,7 +5,7 @@ import type { Clock, Runner } from "../run.ts";
 import { realClock } from "../run.ts";
 import type { RuntimeSnapshot, Goal } from "./types.ts";
 import type { Thread } from "./generated/v2/Thread.ts";
-import { readGoal, readLoadedThreads, readTurns, receipt, type Observer } from "./observer.ts";
+import { ObserverCompatibilityError, readGoal, readLoadedThreads, readTurns, receipt, type Observer } from "./observer.ts";
 import { verifyTurnPolicy, PolicyPending } from "./policy.ts";
 import { RpcError } from "./protocol.ts";
 import { isHcTerminal } from "./hc-panes.ts";
@@ -13,6 +13,11 @@ import { isHcTerminal } from "./hc-panes.ts";
 export type Agent = { agent?: string; pane_id: string; name?: string; terminal_id?: string; launch_pending?: boolean; interactive_ready?: boolean; agent_status: string; agent_session?: { agent: string; kind: string; value: string } };
 export const operationText = (text: string, id: string): string => `${text}\n\n[DORI_OPERATION:${createHash("sha256").update(id).digest("hex")}]`;
 class ReadinessPending extends Error {}
+// Startup may see an RPC compatibility error before Codex's history
+// backend has registered its read operations. A bounded read-only retry
+// still requires a valid receipt and never submits a second handshake.
+const startupHistoryPending = (error: unknown): boolean =>
+  error instanceof ObserverCompatibilityError && error.method === "thread/turns/list" && error.rpcCode === -32601;
 class HerdrCommandError extends Error {
   constructor(readonly code: string, group: string, action: string) {
     super(`Herdr ${group} ${action} failed (${code}); outcome unknown`);
@@ -31,7 +36,7 @@ export class HerdrSession {
     for (;;) {
       try { return await read(); }
       catch (error) {
-        if (!(error instanceof RpcError || error instanceof PolicyPending || error instanceof ReadinessPending) || this.clock.now() >= deadline) throw error;
+        if (!(error instanceof RpcError || error instanceof PolicyPending || error instanceof ReadinessPending || startupHistoryPending(error)) || this.clock.now() >= deadline) throw error;
         await this.clock.sleep(100);
       }
     }
@@ -105,7 +110,7 @@ export class HerdrSession {
             // SessionStart can precede materialization/rollout metadata flush.
             // Retry only protocol reads to the same endpoint until the startup
             // deadline. Duplicate receipts and local validation errors fail now.
-            if (!(error instanceof RpcError)) throw error;
+            if (!(error instanceof RpcError) && !startupHistoryPending(error)) throw error;
             observationFailure = error;
           }
         }
