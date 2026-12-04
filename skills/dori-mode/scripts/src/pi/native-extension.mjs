@@ -58,7 +58,7 @@ export function installNativePi(pi, spec) {
     const running = !ctx.isIdle(), pending = ctx.hasPendingMessages();
     return { ...identity, threadId: identity.sessionId, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       effort: pi.getThinkingLevel(), state: failed ? 'failed' : prompts.size ? 'waiting_approval' : running || pending ? 'running' : 'idle',
-      goal: null, held, inputReady: !held && !failed && !running && !pending && !prompts.size && !activeInput,
+      goal: null, held, steerReady: !held && !failed && running && !pending && !prompts.size && !activeInput && !Object.values(operations).some(op => !op.turnId), inputReady: !held && !failed && !running && !pending && !prompts.size && !activeInput,
       capabilities: caps(), native: true, serviceBinding: durable.serviceBinding ?? null };
   }
   function reconcile(operationId, text) {
@@ -66,7 +66,8 @@ export function installNativePi(pi, spec) {
     if (text !== undefined && hash(text) !== op.hash) throw Error('operationId reused with different text');
     if (!op.entryId) {
       const message = claimedMessages.get(operationId);
-      const matches = message ? ctx.sessionManager.getEntries().filter(entry => entry.type === 'message' && entry.message === message && !op.before.includes(entry.id)) : [];
+      const matches = ctx.sessionManager.getEntries().filter(entry => entry.type === 'message' && !op.before.includes(entry.id) &&
+        (op.wireHash && op.claimed ? entry.message.role === 'user' && hash(textOf(entry.message)) === op.wireHash : message && entry.message === message));
       if (matches.length !== 1) return {}; // Never infer ownership from matching text in the session log.
       op.entryId = matches[0].id; persist(); claimedMessages.delete(operationId);
     }
@@ -75,7 +76,7 @@ export function installNativePi(pi, spec) {
     if (!bytes.endsWith('\n')) throw Error('Incomplete Pi session record');
     const entries = bytes.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     if (entries[0]?.type !== 'session' || entries[0].id !== identity.sessionId || realpathSync(entries[0].cwd) !== spec.cwd) throw Error('Pi session file identity mismatch');
-    const matches = entries.filter(entry => entry.id === op.entryId && entry.type === 'message' && entry.message.role === 'user' && hash(textOf(entry.message)) === op.hash);
+    const matches = entries.filter(entry => entry.id === op.entryId && entry.type === 'message' && entry.message.role === 'user' && hash(textOf(entry.message)) === (op.wireHash ?? op.hash));
     if (matches.length !== 1) throw Error('Native input receipt missing or changed');
     const fd = openSync(identity.sessionFile, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); }
     const turnId = `pi-entry:${identity.sessionId}:${op.entryId}`;
@@ -85,13 +86,17 @@ export function installNativePi(pi, spec) {
   async function input(args) {
     check(); const id = required(args.operationId, 'operationId'), text = required(args.text, 'text');
     if (operations[id]) { const result = reconcile(id, text); if (result.turnId) return result; throw Error('Native input outcome unknown; never replay'); }
-    if (!caps().input || !snapshot().inputReady) throw Error('Native Pi held, busy, failed or awaiting local input');
+    const state = snapshot(), correlated = args.steer === true, steer = correlated && state.steerReady;
+    if (!caps().input || !state.inputReady && !steer) throw Error('Native Pi held, busy, failed or awaiting local input');
     if (Object.keys(operations).some(id => !reconcile(id).turnId)) throw Error('Unresolved native input prevents dispatch');
-    const op = operations[id] = { hash: hash(text), before: ctx.sessionManager.getEntries().map(entry => entry.id), expiresAt: Date.now() + 30_000 };
-    persist(); activeInput = { id, text, envelope: `[iyen-native:${randomUUID()}]\n${text}`, claimed: false };
+    const envelope = `[iyen-native:${randomUUID()}]\n${text}`;
+    const op = operations[id] = { hash: hash(text), ...(correlated ? { wireHash: hash(envelope), claimed: false } : {}),
+      before: ctx.sessionManager.getEntries().map(entry => entry.id), expiresAt: Date.now() + 30_000 };
+    persist(); activeInput = { id, text, envelope, claimed: false, correlated };
     try {
-      // The one-use envelope proves which extension input was ours. The official input hook removes it before persistence/provider delivery.
-      pi.sendUserMessage(activeInput.envelope, { expandPromptTemplates: false });
+      // Ordinary idle inputs strip the envelope; correlated submissions retain it
+      // for exact recovery after queuing, RPC expiry or a same-session reload.
+      pi.sendUserMessage(activeInput.envelope, { expandPromptTemplates: false, ...(correlated ? { deliverAs: 'steer' } : {}) });
       while (Date.now() < op.expiresAt && !stopped) {
         const result = reconcile(id, text); if (result.turnId) return result;
         await sleep(20);
@@ -206,8 +211,12 @@ export function installNativePi(pi, spec) {
   pi.on('input', event => {
     if (held && event.source === 'extension') return { action: 'handled' };
     if (activeInput && event.source === 'extension' && event.text === activeInput.envelope && !activeInput.claimed) {
-      activeInput.claimed = true; return { action: 'transform', text: activeInput.text };
-    } else if (activeInput) return { action: 'handled' };
+      activeInput.claimed = true;
+      // A busy steer can outlive this RPC or a reload. Persist the unique envelope
+      // in the official user entry so recovery never guesses from ordinary text.
+      if (activeInput.correlated) { operations[activeInput.id].claimed = true; persist(); return { action: 'continue' }; }
+      return { action: 'transform', text: activeInput.text };
+    } else if (activeInput && !activeInput.correlated) return { action: 'handled' };
     return { action: 'continue' };
   });
   pi.on('message_end', (event) => {

@@ -15,6 +15,7 @@ import { statusOf, type Lane } from "../registry.ts";
 import { piSocket } from "./client.ts";
 import { deliverPiMail, handleCommon, inspectPiTarget, piFailures, piTarget, putPiMail } from "./common.ts";
 import { createPiContext } from "./context.ts";
+import { deliverPiReports } from "./report-delivery.ts";
 import { PiController } from "./controller.ts";
 import { acceptPiIngress, startPiIngress } from "./ingress.ts";
 import { pollPiDialogs } from "./dialogs.ts";
@@ -162,16 +163,23 @@ export class PiService {
     if (failed.length) throw new Error("Pi failure notifications incomplete");
   }
 
-  tick() {
-    return this.queue.run("state", () => this.controller.run("tick", async () => {
-      const ctx = this.ctx, errors: string[] = [];
-      const phase = async (name: string, work: () => Promise<unknown>) => { try { await work(); } catch { errors.push(name); } };
-      let open = await ctx.registry.open();
-      for (const lane of open) {
-        // Disconnected hosts retain their sessions and pending controls.
-        await phase(`controls:${lane.key}`, () => this.pollControls(lane));
+  /** The control pump also runs while a native input awaits its durable entry. */
+  controls() {
+    return this.queue.run("state", () => this.controller.run("controls", async () => {
+      const errors: string[] = [];
+      for (const lane of await this.ctx.registry.open()) {
+        try { await this.pollControls(lane); } catch { errors.push(`controls:${lane.key}`); }
       }
-      open = await ctx.registry.open();
+      if (errors.length) throw new Error(`Pi monitor incomplete: ${errors.join(", ")}`);
+    }));
+  }
+
+  tick() {
+    return this.queue.run("monitor", () => this.controller.run("tick", async () => {
+      const ctx = this.ctx, errors: string[] = [];
+      const phase = async (name: string, work: () => Promise<unknown>, lock = true) => { try { await (lock ? this.queue.run("state", work) : work()); } catch { errors.push(name); } };
+      try { await this.controls(); } catch (error) { errors.push(error instanceof Error ? error.message : "controls"); }
+      const open = await ctx.registry.open();
       for (const lane of open) await phase(`failures:${lane.key}`, () => this.observeFailures(lane));
       if (open.length && ctx.cfg.common.ingress.length && ctx.cfg.common.hooks.threadReply) await phase("dialogs", () => pollPiDialogs(ctx));
       await phase("failure-notices", () => this.notifyFailures());
@@ -194,10 +202,13 @@ export class PiService {
           }));
         }
       }
+      const batched = new Set<string>();
+      await phase("reports", () => deliverPiReports(ctx, batched), false);
       for (const row of ctx.inbox.list()) {
+        if (batched.has(row.id) || (row.metadata as any)?.piReportBatch) continue;
         const reconcileSteering = row.state === "unknown" && (row.metadata as any)?.piSteering;
         if ((!reconcileSteering && row.state !== "queued") || !row.attachmentInstance || row.target === "owner-control") continue;
-        await phase(`input:${row.id}`, () => deliverPiMail(ctx, row.id));
+        await phase(`input:${row.id}`, () => deliverPiMail(ctx, row.id), false);
       }
       if (errors.length) throw new Error(`Pi monitor incomplete: ${errors.join(", ")}`);
     }));
@@ -230,12 +241,14 @@ export async function servePi(cfg: PiConfig) {
       },
     });
     let active: Promise<unknown> | undefined;
+    let controls: Promise<unknown> | undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let stopIngress: (()=>unknown) | undefined;
     try {
       chmodSync(socket,0o600);
       stopIngress = await startPiIngress(service.ctx, (source,event) => service.ingress(source.id,event));
       timer = setInterval(() => {
+        controls ??= service.controls().catch(error => console.error("Iyen controls:",error.message)).finally(() => { controls = undefined; });
         active ??= service.tick().catch(error => console.error("Iyen monitor:",error.message)).finally(() => { active = undefined; });
       },1000);
       console.log("IYEN_PI_SERVICE_READY");
@@ -248,6 +261,7 @@ export async function servePi(cfg: PiConfig) {
       await stopIngress?.();
       await server.stop();
       await active;
+      await controls;
       if (existsSync(socket)) unlinkSync(socket);
     }
   } finally { await release(); }

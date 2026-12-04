@@ -70,6 +70,61 @@ describe("official native Pi extension contract", () => {
     await Bun.sleep(30); expect(await runtime.dispatch("operation", { operationId: "memory" })).toEqual({});
     runtime.close(); await expect(pending).rejects.toThrow("outcome unknown");
   });
+  test("steers into a busy native turn with a durable unique entry marker", async () => {
+    ctx.isIdle = () => false;
+    const send = api.sendUserMessage; let calls = 0;
+    api.sendUserMessage = (text: string, options: any) => {
+      calls++; expect(options).toEqual({ expandPromptTemplates: false, deliverAs: "steer" }); send(text);
+    };
+    expect((await runtime.dispatch("inspect")).steerReady).toBe(true);
+    const receipt = await runtime.dispatch("input", { operationId: "batch", text: "report batch", steer: true });
+    expect(receipt.turnId).toBe("pi-entry:official-session-id:entry-1");
+    expect(entries[0].message.content).toMatch(/^\[iyen-native:[a-f0-9-]+\]\nreport batch$/);
+    expect(await runtime.dispatch("input", { operationId: "batch", text: "report batch", steer: true })).toEqual(receipt);
+    expect(calls).toBe(1);
+  });
+  test("a queued steer cannot claim ordinary matching text or an unflushed entry", async () => {
+    ctx.isIdle = () => false;
+    let wire = "";
+    api.sendUserMessage = (text: string) => { wire = text; expect(emit("input", { source: "extension", text }).action).toBe("continue"); };
+    const pending = runtime.dispatch("input", { operationId: "queued-batch", text: "same report text", steer: true });
+    while (!wire) await Bun.sleep(1);
+    expect(emit("input", { source: "interactive", text: "ordinary owner input" })).toEqual({ action: "continue" });
+    const foreign = { role: "user", content: "same report text" };
+    emit("message_end", { message: foreign }); entries.push({ type: "message", id: "foreign", message: foreign }); writeSession();
+    expect(await runtime.dispatch("operation", { operationId: "queued-batch", text: "same report text" })).toEqual({});
+    const message = { role: "user", content: wire };
+    emit("message_end", { message }); entries.push({ type: "message", id: "exact-batch", message });
+    await expect(runtime.dispatch("operation", { operationId: "queued-batch" })).rejects.toThrow("receipt missing");
+    writeSession();
+    expect(await pending).toEqual({ turnId: "pi-entry:official-session-id:exact-batch" });
+  });
+  test("a timed out steer reconciles after reload without message-object identity or resubmission", async () => {
+    ctx.isIdle = () => false;
+    let wire = "", calls = 0;
+    api.sendUserMessage = (text: string) => { calls++; wire = text; emit("input", { source: "extension", text }); };
+    const pending = runtime.dispatch("input", { operationId: "reload-batch", text: "report", steer: true });
+    while (!wire) await Bun.sleep(1);
+    const now = Date.now;
+    try { Date.now = () => now() + 31_000; await expect(pending).rejects.toThrow("outcome unknown"); }
+    finally { Date.now = now; }
+    await expect(runtime.dispatch("input", { operationId: "reload-batch", text: "report", steer: true })).rejects.toThrow("never replay");
+    // The exact queued message is persisted later by Pi, after our RPC expired.
+    entries.push({ type: "message", id: "late-native-entry", message: { role: "user", content: wire } }); writeSession();
+    await emit("session_shutdown", { reason: "reload" });
+    entries = JSON.parse(JSON.stringify(entries));
+    runtime = installNativePi(api, spec); emit("session_start", { reason: "reload" });
+    expect(await runtime.dispatch("operation", { operationId: "reload-batch", text: "report" })).toEqual({ turnId: "pi-entry:official-session-id:late-native-entry" });
+    expect(calls).toBe(1);
+  });
+  test("busy steering stays fenced by pending messages and local approvals", async () => {
+    ctx.isIdle = () => false; ctx.hasPendingMessages = () => true;
+    expect((await runtime.dispatch("inspect")).steerReady).toBe(false);
+    await expect(runtime.dispatch("input", { operationId: "pending", text: "report", steer: true })).rejects.toThrow("busy");
+    ctx.hasPendingMessages = () => false; emit("ui_prompt_start", { kind: "confirm", title: "Proceed?" });
+    await expect(runtime.dispatch("input", { operationId: "approval", text: "report", steer: true })).rejects.toThrow("busy");
+    expect(entries).toHaveLength(0);
+  });
   test("hold aborts and fences input; queued work fails closed", async () => {
     let aborted = 0; ctx.abort = () => { aborted++; };
     expect((await runtime.dispatch("hold")).held).toBe(true); expect(aborted).toBe(1);
