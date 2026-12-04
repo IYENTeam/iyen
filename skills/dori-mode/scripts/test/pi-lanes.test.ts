@@ -61,7 +61,7 @@ beforeAll(async () => {
       plugins: [{ name: "lane-fixture-transport", setup(build) {
         build.onResolve({ filter: /^\.\/transport\.ts$/ }, () => ({ path: "transport", namespace: "lane-fixture" }));
         build.onLoad({ filter: /.*/, namespace: "lane-fixture" }, () => ({ loader: "js", contents:
-          'const t=globalThis[Symbol.for("iyen.pi-lanes.test.transport")]; export const startPi=(...a)=>t.startPi(...a); export const stopPi=(...a)=>t.stopPi(...a); export const inspectPiTerminal=(...a)=>t.inspectPiTerminal(...a); export const callPi=(...a)=>t.callPi(...a); export const machineRun=(...a)=>t.machineRun(...a);' }));
+          'const t=globalThis[Symbol.for("iyen.pi-lanes.test.transport")]; export const findPi=async()=>undefined; export const exitedPi=async()=>false; export const startPi=(...a)=>t.startPi(...a); export const stopPi=(...a)=>t.stopPi(...a); export const inspectPiTerminal=(...a)=>t.inspectPiTerminal(...a); export const callPi=(...a)=>t.callPi(...a); export const machineRun=(...a)=>t.machineRun(...a);' }));
       } }] });
     if (!built.success) throw new AggregateError(built.logs, "Could not build lane fixture");
     await Bun.write(join(bundleDir, `${entry}.mjs`), built.outputs[0]!);

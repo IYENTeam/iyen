@@ -141,7 +141,14 @@ function verifyTerminal(terminal: Terminal, target: Omit<PiTarget, "sessionId" |
     throw new Error("Pi terminal program identity/recovery mismatch; target retained");
 }
 async function terminal(target: Omit<PiTarget, "sessionId" | "sessionFile">, live = true, timeoutMs = RPC_MS): Promise<Terminal> {
-  const value = parsed<Terminal>(await hc(["get", "--json", target.address], { timeoutMs }), "Pi terminal inspection");
+  const deadline = Date.now() + timeoutMs;
+  const read = async () => parsed<Terminal>(await hc(["get", "--json", target.address], { timeoutMs: Math.max(1, deadline-Date.now()) }), "Pi terminal inspection");
+  let value = await read();
+  // The HC address exists before its first foreground process sample.
+  while (value.state === "live" && !value.foreground?.name && !value.keep && !value.reason && Date.now() < deadline) {
+    await Bun.sleep(Math.min(75, Math.max(1, deadline-Date.now())));
+    value = await read();
+  }
   verifyTerminal(value, target, live);
   return value;
 }

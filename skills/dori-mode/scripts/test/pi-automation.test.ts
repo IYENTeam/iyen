@@ -21,7 +21,7 @@ mock.module(root+"pi/transport.ts",()=>({callPi:async(t,a,v)=>{
  if(a==="approvals")return answers?[]:[{id:"ask",request:{method:"confirm"}}];
  if(a==="approval"){answers++;return {};}
  throw Error("unexpected "+a);
-},machineRun:async()=>{throw Error("no remote commands");},stopPi:async()=>{throw Error("no stop");},startPi:async()=>{throw Error("no start");},inspectPiTerminal:async()=>{throw Error("no terminal");}}));
+},findPi:async()=>undefined,exitedPi:async()=>false,machineRun:async()=>{throw Error("no remote commands");},stopPi:async()=>{throw Error("no stop");},startPi:async()=>{throw Error("no start");},inspectPiTerminal:async()=>{throw Error("no terminal");}}));
 mock.module(root+"pi/lanes.ts",()=>({handleLanes:async(_c,a,v)=>{controls++;if(controlFail)throw Error("lost control ack");return {code:0};}}));
 const {Registry}=await import(root+"registry.ts"),{Mailbox}=await import(root+"mailbox.ts"),{defaultConfig}=await import(root+"config.ts");
 const {PiService}=await import(root+"pi/service.ts"),{putPiMail,piFailures,hostSample}=await import(root+"pi/common.ts"),{acceptPiIngress}=await import(root+"pi/ingress.ts");

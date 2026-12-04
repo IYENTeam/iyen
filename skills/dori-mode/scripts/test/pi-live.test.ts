@@ -185,7 +185,7 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
       const bridge = join(lane.pi.controlDir, "bin", "iyen");
       const placement = on ? ["--on", on] : [];
       const recorded = JSON.parse(await hc(["exec", ...placement, "--", bridge, "checkpoint", "record", key,
-        "--stage", "live", "--evidence", "scoped bridge", "--next-action", "verify", "--event-id", key]));
+        "--stage", "validating", "--evidence", "scoped bridge", "--next-action", "verify", "--event-id", key]));
       expect(recorded).toBeTruthy();
       const checkpoints = await owner.cli("checkpoint", "list", key);
       expect(JSON.stringify(checkpoints)).toContain("scoped bridge");
