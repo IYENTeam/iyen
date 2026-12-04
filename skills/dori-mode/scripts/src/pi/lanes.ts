@@ -5,6 +5,8 @@ import { claimDone, closeLane, objectDone } from "../done-flow.ts";
 import { pauseLane, resumeLane } from "../pause.ts";
 import { LANE_KEY, type Lane, statusOf, withStatus } from "../registry.ts";
 import { doneSyntaxErrors } from "../signals.ts";
+import { canLaunch } from "../routing.ts";
+import { hostSample } from "./common.ts";
 import { callPi, inspectPiTerminal, machineRun, startPi, stopPi } from "./transport.ts";
 import type { PiCaller, PiContext, PiLaunch, PiTarget } from "./types.ts";
 
@@ -94,6 +96,13 @@ async function operation(ctx: PiContext, action: string, args: any, work: (inten
     return meta.result;
   }
   if (row.state !== "queued") throw new Error("Operation outcome unknown; reconcile, do not replay");
+  if (action === "launch") {
+    machine(ctx, args.on);
+    const verdict = canLaunch(await hostSample(ctx, args.on), ctx.cfg.common.guard);
+    // Admission is read-only. Preserve this exact intent and instance for a
+    // later retry, before any lane, brief, worktree or terminal is created.
+    if (!verdict.ok) return { queued: true, retryable: true, operationId: id, reasons: verdict.reasons };
+  }
   ctx.operations.mark(id, { state: "sending" });
   try {
     const result = await work(meta);

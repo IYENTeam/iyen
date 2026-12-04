@@ -1,15 +1,17 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Registry } from "../src/registry.ts";
 import { Mailbox } from "../src/mailbox.ts";
 import { defaultConfig } from "../src/config.ts";
 import { realClock, type RunOptions } from "../src/run.ts";
+import { piSocket } from "../src/pi/client.ts";
 import type { PiCaller, PiContext, PiLaunch, PiTarget } from "../src/pi/types.ts";
 
 // This bundle isolates the fixture transport from all other Pi test files.
 let handleLanes: typeof import("../src/pi/lanes.ts").handleLanes;
+let PiService: typeof import("../src/pi/service.ts").PiService;
 const bundleDir = mkdtempSync(join(tmpdir(), "pi-lanes-bundle-"));
 const fixtureSymbol = Symbol.for("iyen.pi-lanes.test.transport");
 const transport = {
@@ -33,6 +35,7 @@ const transport = {
   },
   machineRun: async (_cfg: unknown, on: string | undefined, argv: readonly string[], opts?: RunOptions) => {
     commands.push({ on, argv: [...argv], opts });
+    if (isSample(argv)) return sample(argv);
     const ok = (out = "") => ({ code: 0, out, err: "" });
     if (argv[0]?.endsWith("node")) return missing.has(argv.at(-1)!) ? { code: 3, out: "", err: "" } : ok();
     if (argv[0] === "verify") return ok("verified");
@@ -53,15 +56,18 @@ const transport = {
 };
 beforeAll(async () => {
   (globalThis as any)[fixtureSymbol] = transport;
-  const built = await Bun.build({ entrypoints: [resolve(import.meta.dir, "../src/pi/lanes.ts")], target: "bun",
-    plugins: [{ name: "lane-fixture-transport", setup(build) {
-      build.onResolve({ filter: /^\.\/transport\.ts$/ }, () => ({ path: "transport", namespace: "lane-fixture" }));
-      build.onLoad({ filter: /.*/, namespace: "lane-fixture" }, () => ({ loader: "js", contents:
-        'const t=globalThis[Symbol.for("iyen.pi-lanes.test.transport")]; export const startPi=(...a)=>t.startPi(...a); export const stopPi=(...a)=>t.stopPi(...a); export const inspectPiTerminal=(...a)=>t.inspectPiTerminal(...a); export const callPi=(...a)=>t.callPi(...a); export const machineRun=(...a)=>t.machineRun(...a);' }));
-    } }] });
-  if (!built.success) throw new AggregateError(built.logs, "Could not build lane fixture");
-  const file = join(bundleDir, "lanes.mjs"); await Bun.write(file, built.outputs[0]!);
-  ({ handleLanes } = await import(file));
+  for (const entry of ["lanes", "service"]) {
+    const built = await Bun.build({ entrypoints: [resolve(import.meta.dir, `../src/pi/${entry}.ts`)], target: "bun",
+      plugins: [{ name: "lane-fixture-transport", setup(build) {
+        build.onResolve({ filter: /^\.\/transport\.ts$/ }, () => ({ path: "transport", namespace: "lane-fixture" }));
+        build.onLoad({ filter: /.*/, namespace: "lane-fixture" }, () => ({ loader: "js", contents:
+          'const t=globalThis[Symbol.for("iyen.pi-lanes.test.transport")]; export const startPi=(...a)=>t.startPi(...a); export const stopPi=(...a)=>t.stopPi(...a); export const inspectPiTerminal=(...a)=>t.inspectPiTerminal(...a); export const callPi=(...a)=>t.callPi(...a); export const machineRun=(...a)=>t.machineRun(...a);' }));
+      } }] });
+    if (!built.success) throw new AggregateError(built.logs, "Could not build lane fixture");
+    await Bun.write(join(bundleDir, `${entry}.mjs`), built.outputs[0]!);
+  }
+  ({ handleLanes } = await import(join(bundleDir, "lanes.mjs")));
+  ({ PiService } = await import(join(bundleDir, "service.mjs")));
 });
 afterAll(() => { delete (globalThis as any)[fixtureSymbol]; rmSync(bundleDir, { recursive: true, force: true }); });
 
@@ -71,25 +77,37 @@ let commands: { on?: string; argv: string[]; opts?: RunOptions }[];
 let missing: Set<string>, startError: boolean, stopError: boolean, inputError: boolean, worktreeError: boolean;
 let adopted: PiTarget | undefined, snapshotPatch: Record<string, unknown>, nativeState: string;
 let dirty: string, ahead: string, branchHead: string | undefined;
+let localCwd: string, resources: { memFreePct: number; diskFreeGb: number }, sampleError: boolean;
+const isSample = (argv: readonly string[]) => ["sysctl", "memory_pressure", "df", "cat"].includes(argv[0]!);
+const sample = async (argv: readonly string[]) => {
+  if (!isSample(argv)) throw new Error(`Operator runner must not run target command ${argv.join(" ")}`);
+  if (sampleError) throw new Error("Host sample unavailable");
+  const out = argv[0] === "memory_pressure" ? `System-wide memory free percentage: ${resources.memFreePct}%`
+    : argv[0] === "df" ? `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 999999999 0 ${resources.diskFreeGb * 1048576} 1% /\n`
+    : argv.includes("vm.loadavg") ? "{ 1.0 1.0 1.0 }" : "total = 1024M used = 0M free = 1024M";
+  return { code: 0, out, err: "" };
+};
 const head = "a".repeat(40), profile = { model: "provider/model", effort: "high" };
 const admin: PiCaller = { role: "admin" };
 const makeTarget = (spec: PiLaunch): PiTarget => ({ key: spec.key, instance: spec.instance, machine: spec.on,
   address: spec.on ? `${spec.on}:t-lane` : "t-lane", cwd: spec.cwd, sessionId: spec.sessionId ?? `session-${spec.instance}`,
   sessionFile: spec.sessionFile ?? `/native/${spec.instance}.jsonl`, controlDir: `/native/control/${spec.instance}`, node: "/usr/bin/node" });
 const baseArgs = () => ({ key: "lane-one", title: "Lane one", brief: join(dir, "brief.md"), done: 'command ["verify"]',
-  cwd: "/target/repo", ...profile, operationId: "launch-one" });
-const launch = (patch: Record<string, unknown> = {}) => handleLanes(ctx, "launch", { ...baseArgs(), ...patch }, admin);
+  cwd: localCwd, ...profile, operationId: "launch-one" });
+const launch = (patch: Record<string, unknown> = {}) => handleLanes(ctx, "launch", { ...baseArgs(), ...(patch.on ? { cwd: "/target/repo" } : {}), ...patch }, admin);
 const get = async () => (await ctx.registry.read("lane-one"))!;
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "pi-lanes-"));
+  localCwd = join(dir, "repo"); mkdirSync(localCwd);
+  resources = { memFreePct: 80, diskFreeGb: 100 }; sampleError = false;
   starts = []; stops = []; controls = []; commands = []; missing = new Set(); startError = false; stopError = false; inputError = false;
   adopted = undefined; snapshotPatch = {}; nativeState = "idle"; dirty = ""; ahead = "0"; branchHead = head; worktreeError = false;
-  const common = { ...defaultConfig("/operator"), stateDir: dir, defaultCwd: "/operator/repo" };
+  const common = { ...defaultConfig("/operator"), stateDir: dir, defaultCwd: localCwd };
   const registry = new Registry(dir); registry.enableJournal(dir);
   ctx = { cfg: { common, local: { binary: "/pi", node: "/usr/bin/node", root: "/native" },
     machines: { oracle: { binary: "/remote/pi", node: "/usr/bin/node", root: "/remote/native" } } },
     registry, inbox: new Mailbox(dir, "inbox"), outbox: new Mailbox(dir, "outbox"), operations: new Mailbox(dir, "operations"),
-    run: async () => { throw new Error("Operator runner must not run target commands"); },
+    run: sample,
     input: async (key, text, id) => {
       const lane = (await registry.read(key))!; if (lane.dispatchBlocked) throw new Error("held");
       ctx.inbox.put({ id, target: key, text, state: "queued", attachmentInstance: lane.runtime!.hostInstanceId, at: new Date().toISOString() });
@@ -110,6 +128,136 @@ beforeEach(async () => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+for (const on of [undefined, "oracle"]) {
+  for (const resource of ["memFreePct", "diskFreeGb"] as const) {
+    test(`${on ?? "local"} ${resource} admission queues the same intent before launch side effects`, async () => {
+      resources[resource] = 0;
+      const args = { on, worktree: true };
+      const held = await launch(args);
+      expect(held).toMatchObject({ queued: true, retryable: true, operationId: "launch-one" });
+      expect(held.reasons.join(" ")).toContain(resource === "memFreePct" ? "memory free" : "disk free");
+      const instance = (ctx.operations.get("launch-one")!.metadata as any).instance;
+      expect(ctx.operations.get("launch-one")?.state).toBe("queued");
+      expect(await ctx.registry.list()).toEqual([]); expect(ctx.inbox.list()).toEqual([]);
+      expect(existsSync(join(dir, "briefs"))).toBe(false);
+      expect(starts).toEqual([]); expect(stops).toEqual([]); expect(controls).toEqual([]);
+      expect(commands.every(call => call.on === on && isSample(call.argv))).toBe(true);
+      ctx.operations = new Mailbox(dir, "operations");
+      await expect(launch({ ...args, title: "Changed intent" })).rejects.toThrow("different content");
+      expect((await launch(args)).queued).toBe(true);
+      expect((ctx.operations.get("launch-one")!.metadata as any).instance).toBe(instance);
+      resources = { memFreePct: 80, diskFreeGb: 100 };
+      const result = await launch(args);
+      expect(result.startup).toStartWith("STARTUP_OK");
+      expect(starts).toHaveLength(1); expect(starts[0]?.instance).toBe(instance);
+      expect(ctx.operations.get("launch-one")?.state).toBe("sent");
+      expect(await launch(args)).toEqual(result); expect(starts).toHaveLength(1);
+    });
+  }
+}
+
+test("an unavailable admission sample remains queued and can retry after recovery", async () => {
+  sampleError = true;
+  await expect(launch({ worktree: true })).rejects.toThrow("Host sample unavailable");
+  const instance = (ctx.operations.get("launch-one")!.metadata as any).instance;
+  expect(ctx.operations.get("launch-one")?.state).toBe("queued");
+  expect(await ctx.registry.list()).toEqual([]); expect(starts).toEqual([]); expect(commands).toEqual([]);
+  expect(existsSync(join(dir, "briefs"))).toBe(false);
+  ctx.operations = new Mailbox(dir, "operations"); sampleError = false;
+  await launch({ worktree: true }); expect(starts[0]?.instance).toBe(instance);
+});
+
+test("the target host lane budget blocks a new launch until a lane closes", async () => {
+  ctx.cfg.common = { ...ctx.cfg.common, guard: { ...ctx.cfg.common.guard, panesMax: 1 } };
+  await launch({ on: "oracle" });
+  // The local budget is independent of the registered Oracle lane.
+  await launch({ key: "local-lane", operationId: "local-launch" });
+  const args = { on: "oracle", key: "next-lane", operationId: "next-launch", worktree: true };
+  const held = await launch(args);
+  expect(held).toMatchObject({ queued: true, reasons: ["panes 1 >= 1"] });
+  expect(await ctx.registry.read("next-lane")).toBeNull(); expect(starts).toHaveLength(2);
+  expect(commands.some(call => call.argv.includes("worktree"))).toBe(false);
+  expect((await handleLanes(ctx, "close", { key: "lane-one" }, admin)).closed).toBe(true);
+  expect((await launch(args)).startup).toStartWith("STARTUP_OK next-lane"); expect(starts).toHaveLength(3);
+});
+
+test("local launch canonicalizes a native symlink cwd before binding the session", async () => {
+  const link = join(dir, "repo-link"); symlinkSync(localCwd, link, "dir");
+  await launch({ cwd: link });
+  expect(starts[0]?.cwd).toBe(realpathSync(localCwd));
+  expect((await get()).repository).toBe(realpathSync(localCwd));
+  expect((await get()).pi?.cwd).toBe(realpathSync(localCwd));
+  ctx.cfg.common = { ...ctx.cfg.common, defaultCwd: link };
+  await launch({ cwd: undefined, key: "default-lane", operationId: "default-launch" });
+  expect(starts[1]?.cwd).toBe(realpathSync(localCwd));
+});
+
+test("the actual iyen entrypoint keeps denied launches retryable through the Pi service", async () => {
+  const service = new PiService(ctx), token = "lane-admission-fixture";
+  const socket = piSocket(dir), config = join(dir, "pi.json"), preload = join(dir, "ipc-fixture.ts");
+  await Bun.write(config, JSON.stringify({ stateDir: dir, defaultCwd: localCwd, local: ctx.cfg.local }));
+  await Bun.write(join(dir, "pi-control.json"), JSON.stringify({ token }));
+  // Bridge only the IPC fetch over stdio: the real entrypoint, parser, config,
+  // client and service still execute without requiring a sandbox socket grant.
+  await Bun.write(preload, `globalThis.fetch = async (_url, init) => {
+    console.log("IYEN_FIXTURE_REQUEST " + JSON.stringify({ ...JSON.parse(init.body), authorization: init.headers.authorization, unix: init.unix }));
+    const body = JSON.parse(await Bun.stdin.text());
+    return Response.json(body, { status: body.error ? 409 : 200 });
+  };`);
+  const invoke = async () => {
+    const child = Bun.spawn([process.execPath, "--preload", preload, resolve(import.meta.dir, "../src/iyen.ts"), "launch", "lane-one",
+      "--title", "Lane one", "--brief", join(dir, "brief.md"), "--done", 'command ["verify"]',
+      "--cwd", localCwd, "--model", profile.model, "--effort", profile.effort, "--worktree", "--operation-id", "entry-launch", "--json"],
+      { cwd: localCwd, env: { PATH: process.env.PATH, HOME: dir, IYEN_PI_CONFIG: config }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+    try {
+      const output = (async () => {
+        const decoder = new TextDecoder(); let buffer = "", out = "", requests = 0;
+        for await (const chunk of child.stdout) {
+          buffer += decoder.decode(chunk, { stream: true });
+          let end: number;
+          while ((end = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
+            if (!line.startsWith("IYEN_FIXTURE_REQUEST ")) { out += line + "\n"; continue; }
+            const request = JSON.parse(line.slice("IYEN_FIXTURE_REQUEST ".length)); requests++;
+            expect(request.authorization).toBe(`Bearer ${token}`); expect(request.unix).toBe(socket);
+            let body;
+            try { body = { result: await service.handle(request.action, request.args) }; }
+            catch (error) { body = { error: (error as Error).message }; }
+            child.stdin.write(JSON.stringify(body)); child.stdin.end();
+          }
+        }
+        expect(requests).toBe(1); return out + buffer;
+      })();
+      const [code, out, err] = await Promise.all([child.exited, output, new Response(child.stderr).text()]);
+      expect({ code, err }).toEqual({ code: 0, err: "" }); return JSON.parse(out);
+    } finally { clearTimeout(timer); }
+  };
+  try {
+    resources.memFreePct = 0;
+    expect(await invoke()).toMatchObject({ queued: true, retryable: true, operationId: "entry-launch" });
+    const instance = (ctx.operations.get("entry-launch")!.metadata as any).instance;
+    expect(ctx.operations.get("entry-launch")?.state).toBe("queued"); expect(await ctx.registry.list()).toEqual([]);
+    expect(starts).toEqual([]); expect(commands).toEqual([]); expect(existsSync(join(dir, "briefs"))).toBe(false);
+    ctx.operations = new Mailbox(dir, "operations"); resources.memFreePct = 80;
+    expect((await invoke()).startup).toStartWith("STARTUP_OK"); expect(starts[0]?.instance).toBe(instance);
+    expect((await invoke()).startup).toStartWith("STARTUP_OK"); expect(starts).toHaveLength(1);
+    const lane = await get(), caller: PiCaller = { role: "lane", key: lane.key, instance };
+    const leadTarget = { ...lane.pi!, key: "lead", instance: "lead-instance", address: "t-lead", sessionId: "lead-session" };
+    await ctx.registry.write({ ...lane, key: "lead", role: "lead", revision: undefined, pi: leadTarget, hcTerminal: leadTarget.address,
+      runtime: { ...lane.runtime!, hostInstanceId: leadTarget.instance, threadId: leadTarget.sessionId } });
+    const report = { argv: ["report", "lane-one", "--kind", "done", "--text-file", "/worker/report", "--event-id", "scoped-report"], files: { "/worker/report": "Admission checks passed; ready for parent review." } };
+    expect((await service.handle("cli", report, caller)).result).toEqual({ recorded: true });
+    await service.handle("cli", report, caller);
+    expect(ctx.inbox.list().filter(row => row.target === "lead")).toHaveLength(1);
+    await service.handle("cli", { argv: ["claim-done", "--evidence", "Admission and lifecycle checks passed"] }, caller);
+    expect((await service.handle("close", { key: lane.key }, admin)).closed).toBe(true);
+    expect((await get()).resumeRefs?.[lane.cwd!]?.sha).toBe(head);
+    expect(stops).toHaveLength(1);
+    await expect(service.handle("cli", report, caller)).rejects.toThrow("capability expired");
+  } finally { rmSync(dirname(socket), { recursive: true, force: true }); }
+}, 15000);
+
 test("launch persists stable identity before spawn; startup success requires native input receipt", async () => {
   const result = await launch(); expect(result.startup).toStartWith("STARTUP_OK lane-one "); expect(result.turnId).toBe("turn:launch:launch-one");
   expect((await get()).pi?.instance).toBe(starts[0]!.instance); expect(ctx.operations.get("launch-one")?.state).toBe("sent");
@@ -118,6 +266,7 @@ test("launch persists stable identity before spawn; startup success requires nat
 test("unknown spawn cannot be replayed after durable mailbox reload", async () => {
   startError = true; await expect(launch()).rejects.toThrow("spawn outcome unknown");
   expect((await get()).runtime?.hostInstanceId).toBe(starts[0]!.instance); ctx.operations = new Mailbox(dir, "operations"); startError = false;
+  resources.memFreePct = 0;
   await expect(launch()).rejects.toThrow("do not replay"); expect(starts).toHaveLength(1);
 });
 test("unknown initial input never reports startup success or resubmits", async () => {
@@ -141,7 +290,8 @@ test("remote launch requires explicit absolute target cwd", async () => {
 test("remote brief stays operator-local while Git and cwd checks execute on target", async () => {
   await launch({ on: "oracle", worktree: true }); const lane = await get();
   expect(lane.cwd).toBe("/target/repo/.iyen-worktrees/lane-one"); expect(lane.worktrees).toEqual([lane.cwd!]); expect(lane.baseSha).toBe(head);
-  expect(starts[0]?.on).toBe("oracle"); expect(commands.every(call => call.on === "oracle" && call.opts?.cwd)).toBe(true);
+  expect(starts[0]?.on).toBe("oracle"); expect(commands.every(call => call.on === "oracle")).toBe(true);
+  expect(commands.filter(call => !isSample(call.argv)).every(call => call.opts?.cwd)).toBe(true);
   expect(commands.some(call => call.argv.includes("worktree") && call.argv.includes("add"))).toBe(true); expect(await Bun.file(lane.brief).text()).toContain("Iyen Pi lane contract");
 });
 test("readiness must attest exact native identity and profile", async () => {
@@ -215,7 +365,7 @@ test("adoption verifies ownership/profile, holds session, dispatches no prompt",
   expect(result.adopted).toBe(true); expect((await get()).status).toBe("paused"); expect((await get()).pi).toEqual(adopted); expect(starts).toHaveLength(0); expect(ctx.inbox.list()).toHaveLength(0);
 });
 test("adoption refuses session replacement and missing ownership transfer", async () => {
-  adopted = makeTarget({ key: "lane-one", instance: "adopted-host", cwd: "/target/repo", ...profile, role: "lane" });
+  adopted = makeTarget({ key: "lane-one", instance: "adopted-host", cwd: realpathSync(localCwd), ...profile, role: "lane" });
   await expect(handleLanes(ctx, "adopt", { ...baseArgs(), address: adopted.address, sessionId: "wrong", transferConfirmed: true }, admin)).rejects.toThrow("target identity mismatch");
   await expect(handleLanes(ctx, "adopt", { ...baseArgs(), operationId: "other", address: adopted.address, sessionId: adopted.sessionId }, admin)).rejects.toThrow("exclusive transfer"); expect(await ctx.registry.read("lane-one")).toBeNull();
 });
