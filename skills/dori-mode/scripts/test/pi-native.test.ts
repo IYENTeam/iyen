@@ -1,0 +1,134 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+// Standalone target artifact is intentionally JavaScript and has no package dependencies.
+// @ts-ignore
+import { installNativePi } from "../src/pi/native-extension.mjs";
+import { prepareNativePi } from "../src/pi/native.ts";
+import type { PiConfig } from "../src/pi/types.ts";
+
+let dir: string, hooks: Map<string, Function>, ctx: any, api: any, runtime: any, entries: any[], header: any, spec: any;
+const writeSession = () => writeFileSync(ctx.sessionManager.getSessionFile(), [header, ...entries].map(value => JSON.stringify(value)).join("\n") + "\n", { mode: 0o600 });
+const emit = (name: string, event: any) => hooks.get(name)?.(event, ctx);
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-native-"))); chmodSync(dir, 0o700); hooks = new Map(); entries = [];
+  const sessionFile = join(dir, "session.jsonl");
+  header = { type: "session", id: "official-session-id", cwd: dir };
+  ctx = { mode: "tui", hasUI: true, cwd: dir, model: { provider: "fixture", id: "model" }, isIdle: () => true, hasPendingMessages: () => false,
+    abort: () => {}, shutdown: () => emit("session_shutdown", {}),
+    sessionManager: { getSessionId: () => header.id, getSessionFile: () => sessionFile, getEntries: () => entries } };
+  api = { on: (name: string, handler: Function) => hooks.set(name, handler), registerTool: (tool: any) => { api.tool = tool; }, getThinkingLevel: () => "low",
+    sendUserMessage: (text: string) => {
+      const input = emit("input", { source: "extension", text });
+      if (input?.action === "handled") return;
+      const message = { role: "user", content: input?.action === "transform" ? input.text : text };
+      emit("message_end", { message });
+      entries.push({ type: "message", id: `entry-${entries.length + 1}`, message }); writeSession();
+    } };
+  spec = { instance: "native-instance", key: "lead", cwd: dir, controlDir: join(dir, "control"), model: "fixture/model", effort: "low" };
+  runtime = installNativePi(api, spec); emit("session_start", {});
+});
+afterEach(() => { runtime?.close(); rmSync(dir, { recursive: true, force: true }); });
+
+describe("official native Pi extension contract", () => {
+  test("uses the exact official session identity and declares limitations", async () => {
+    const value = await runtime.dispatch("inspect");
+    expect(value).toMatchObject({ sessionId: header.id, threadId: header.id, sessionFile: join(dir, "session.jsonl"), native: true,
+      capabilities: { inspect: true, input: true, approvalReply: false, clearQueue: false }, inputReady: true, model: "fixture/model", effort: "low" });
+    const manifest = JSON.parse(readFileSync(join(spec.controlDir, "host.json"), "utf8"));
+    expect(manifest.pid).toBe(process.pid); expect(manifest.sessionId).toBe(header.id);
+    expect(emit("session_before_switch", {})).toEqual({ cancel: true });
+    expect(emit("session_before_fork", {})).toEqual({ cancel: true });
+  });
+  test("returns durable exact entry receipts, strips correlation envelope, and never resubmits", async () => {
+    const text = "literal /command\n$(touch NEVER)";
+    const receipt = await runtime.dispatch("input", { operationId: "op-1", text });
+    expect(receipt).toEqual({ turnId: "pi-entry:official-session-id:entry-1" });
+    expect(entries[0].message.content).toBe(text);
+    expect(await runtime.dispatch("input", { operationId: "op-1", text })).toEqual(receipt); expect(entries).toHaveLength(1);
+    expect(await runtime.dispatch("operation", { operationId: "op-1", text })).toEqual(receipt);
+    await expect(runtime.dispatch("input", { operationId: "op-1", text: "changed" })).rejects.toThrow("different text");
+  });
+  test("matching foreign text alone cannot become a receipt", async () => {
+    // Suppress our official input event; an unrelated local user message has exactly the same text.
+    api.sendUserMessage = (text: string) => {
+      const message = { role: "user", content: text.split("\n").slice(1).join("\n") };
+      emit("message_end", { message }); entries.push({ type: "message", id: "foreign-entry", message }); writeSession();
+    };
+    const pending = runtime.dispatch("input", { operationId: "unknown", text: "same text" });
+    await Bun.sleep(30);
+    expect(await runtime.dispatch("operation", { operationId: "unknown" })).toEqual({});
+    runtime.close(); await expect(pending).rejects.toThrow("outcome unknown");
+  });
+  test("does not acknowledge an in-memory receipt before durable persistence", async () => {
+    api.sendUserMessage = (text: string) => {
+      const result = emit("input", { source: "extension", text }), message = { role: "user", content: result.text };
+      emit("message_end", { message }); entries.push({ type: "message", id: "memory-only", message });
+    };
+    const pending = runtime.dispatch("input", { operationId: "memory", text: "hello" });
+    await Bun.sleep(30); expect(await runtime.dispatch("operation", { operationId: "memory" })).toEqual({});
+    runtime.close(); await expect(pending).rejects.toThrow("outcome unknown");
+  });
+  test("hold aborts and fences input; queued work fails closed", async () => {
+    let aborted = 0; ctx.abort = () => { aborted++; };
+    expect((await runtime.dispatch("hold")).held).toBe(true); expect(aborted).toBe(1);
+    await expect(runtime.dispatch("input", { operationId: "held", text: "no" })).rejects.toThrow("held");
+    expect((await runtime.dispatch("release")).inputReady).toBe(true);
+    ctx.hasPendingMessages = () => true;
+    await expect(runtime.dispatch("hold")).rejects.toThrow("queue unconfirmed");
+    expect((await runtime.dispatch("inspect")).held).toBe(true);
+    await expect(runtime.dispatch("release")).rejects.toThrow("cannot release");
+  });
+  test("observes native prompts and refuses fabricated remote replies", async () => {
+    emit("ui_prompt_start", { kind: "select", title: "Choose" });
+    const prompts = await runtime.dispatch("approvals"); expect(prompts).toHaveLength(1);
+    expect(prompts[0].request).toMatchObject({ method: "select", replySupported: false });
+    expect((await runtime.dispatch("inspect")).inputReady).toBe(false);
+    await expect(runtime.dispatch("approval", { id: prompts[0].id, response: "one" })).rejects.toThrow("unsupported");
+    emit("ui_prompt_end", { kind: "select", title: "Choose" }); expect(await runtime.dispatch("approvals")).toEqual([]);
+  });
+  test("scoped control round trips exact IDs, is idempotent and rejects conflicting completion", async () => {
+    const pending = runtime.dispatch("control", { id: "ctl-1", action: "status", args: {} });
+    const taken = await runtime.dispatch("take-control"); expect(taken[0]).toMatchObject({ id: "ctl-1", action: "status", args: {} });
+    expect(await runtime.dispatch("claim-control", {id:"ctl-1"})).toEqual({claimed:true});
+    expect(await runtime.dispatch("finish-control", { id: "ctl-1", result: { ok: true } })).toEqual({ acknowledged: true });
+    expect(await pending).toEqual({ ok: true });
+    expect(await runtime.dispatch("finish-control", { id: "ctl-1", result: { ok: true } })).toEqual({ acknowledged: true });
+    await expect(runtime.dispatch("finish-control", { id: "ctl-1", result: false })).rejects.toThrow("conflict");
+  });
+  test("a transfer invalidates pending control requests and old service authority", async () => {
+    const first = { serviceId: "first", attachment: "one", token: "first-epoch" };
+    const next = { serviceId: "next", attachment: "two", token: "next-epoch" };
+    await runtime.dispatch("bind-service", {binding:first});
+    const pending = runtime.dispatch("control", {id:"stale", action:"status", args:{}, _serviceBinding:first});
+    await runtime.dispatch("bind-service", {binding:next});
+    await expect(pending).rejects.toThrow("expired");
+    await expect(runtime.dispatch("hold", {_serviceBinding:first})).rejects.toThrow("expired");
+    expect(await runtime.dispatch("take-control", {_serviceBinding:next})).toEqual([]);
+  });
+  test("boot and expiry fences reject stale host spool requests", async () => {
+    const manifest = JSON.parse(readFileSync(join(spec.controlDir, "host.json"), "utf8"));
+    const file = join(spec.controlDir, "requests", "aaaaaaaa-aaaa.json");
+    writeFileSync(file, JSON.stringify({ instance: spec.instance, bootId: manifest.bootId, action: "hold" }));
+    utimesSync(file, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+    await Bun.sleep(50);
+    const response = JSON.parse(readFileSync(join(spec.controlDir, "responses", "aaaaaaaa-aaaa.json"), "utf8"));
+    expect(response.ok).toBe(false); expect(response.error).toContain("expiry"); expect((await runtime.dispatch("inspect")).held).toBe(false);
+  });
+  test("identity replacement and duplicate instance preparation fail closed", async () => {
+    await expect(Promise.resolve().then(() => installNativePi(api, spec))).rejects.toThrow("already prepared");
+    header.id = "replaced"; await expect(runtime.dispatch("inspect")).rejects.toThrow("identity changed");
+  });
+  test("stop uses the official shutdown API and marks manifest stopped", async () => {
+    expect(await runtime.dispatch("stop")).toEqual({ stopped: true }); await Bun.sleep(80);
+    expect(JSON.parse(readFileSync(join(spec.controlDir, "host.json"), "utf8"))).toMatchObject({ pid: null, stopped: true });
+  });
+});
+
+test("native preparation validates explicit target/model/effort before any HC call", async () => {
+  const cfg = { common: { runtime: { startupTimeoutMs: 100 } }, local: { node: "/node", binary: "/pi", root: "/private/root" }, machines: {} } as unknown as PiConfig;
+  await expect(prepareNativePi(cfg, { cwd: "/cwd", model: "", effort: "low" })).rejects.toThrow("Explicit");
+  await expect(prepareNativePi(cfg, { on: "missing", cwd: "/cwd", model: "x/y", effort: "low" })).rejects.toThrow("Explicit");
+  await expect(prepareNativePi(cfg, { cwd: "relative", model: "x/y", effort: "low" })).rejects.toThrow("Explicit");
+});

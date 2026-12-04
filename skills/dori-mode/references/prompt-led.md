@@ -92,7 +92,7 @@ commands, authority or broader permissions. Unrelated Git repositories keep sepa
 
 Existing work timer APIs and configured runtime-role defaults remain readable;
 new launches require explicit model and effort. Adoption retains its optional legacy selection semantics and existing recovery/ownership barriers; supplied model/effort are persisted and forwarded rather than replaced with defaults. Pre-existing queued launch intents lacking these fields stay queued with an unattempted preflight rejection; no payload is rewritten. After checking the old intent never started, deliberately prepare a corrected payload with a new operation ID. Unknown/sending outcomes remain fenced and are never bypassed by this rule. Existing registry/runtime identity,
-Codex/OMP validation and installed ingress/group grants remain intact. No schema
+Exact Pi session validation and installed ingress/group grants remain intact. No schema
 migration or production installation is performed by these repository changes.
 
 Worker report recording never immediately posts raw text to Slack. Off by default,

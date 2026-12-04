@@ -1,40 +1,87 @@
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-# Dori — Codex ランタイム
+# Iyen — upstream Pi ランタイム
 
-Iyen モードは現在の Codex 会話をリードとして接続します。「이연 모드 시작」で開始し、別のリードは起動しません。独立した Codex セッションは委任するワーカーだけに使用します。
+Iyen のメッセンジャーリードとワーカーレーンは upstream Pi で実行し、
+Herdr Core (`hc`) で管理します。サービスは正確なマシン・端末・セッションと
+永続メール状態を管理します。待機状態や受信 ACK は配信・作業完了の証拠ではありません。
 
-Bun 1.3+, Herdr, git, gh と Codex CLI が必要です。接続するリードは CLI とデーモンのバージョン一致と必要なメッセージ機能を検証し、リリースごとの許可リストには依存しません。互換性のある更新後は同じセッションに自動再接続します。別セッションへの移行には明示的な引き継ぎが必要です。`dori health` で復旧・受信・配信の状態を確認できます。管理ワーカーは設定された固定バージョン（既定 **0.163.0**）を使用します。
+Bun、Node.js、upstream Pi、Herdr Core とプロバイダー・メッセンジャー認証が必要です。
+
+SenPI の `pi` コマンドを維持するため、オリジナルの Pi を別の場所にインストールします。
+対応パッケージは `@earendil-works/pi-coding-agent` **1.8.x**、例では 1.8.0 に固定します。
+インストーラーとホストはシンボリックリンクを解決し、npm パッケージ名・バージョン・
+CLI エントリー・報告バージョンを検証します。ラッパーや SenPI/OMP は拒否します。
+
+```sh
+npm install --prefix "$HOME/.local/share/iyen/upstream-pi" @earendil-works/pi-coding-agent@1.8.0
+export IYEN_PI_BINARY="$HOME/.local/share/iyen/upstream-pi/node_modules/.bin/pi"
+"$IYEN_PI_BINARY" --version
+# From the repository root; requires git, Bun 1.3+, Python 3, Node.js and hc:
+bash install.sh
+```
+
+各マシンの絶対パスに置き換えてください。`node` も絶対パスが必要です。
+手動の `bun link` は設定を作成しません。インストーラーは設定がない場合だけ作成し、既存ファイルを保持します。
+
+```json
+{
+  "stateDir": "pi-state",
+  "defaultCwd": "/absolute/project",
+  "runtime": {"kind": "pi"},
+  "local": {
+    "binary": "/absolute/iyen/upstream-pi/node_modules/.bin/pi",
+    "node": "/absolute/bin/node",
+    "root": "/absolute/private/pi-hosts"
+  },
+  "machines": {
+    "worker": {
+      "binary": "/remote/iyen/upstream-pi/node_modules/.bin/pi",
+      "node": "/remote/bin/node",
+      "root": "/remote/private/pi-hosts"
+    }
+  }
+}
+```
+
+ローカルセッションも Herdr Core で管理します。`--on` なしでは `local`、
+`--on worker` では `machines.worker` を使います。対象に Node.js、オリジナルの Pi、
+プロバイダー認証を用意し、`hc machine ls --json` で名前を確認してください。
+リモートパスと cwd は対象マシン上の値です。サービスは操作元で実行し、リモート失敗時に
+ローカルへ切り替えません。任意の `agentDir` は各対象の絶対 Pi プロファイルパスです。
+SenPI と既定の認証状態を共有する場合は、別プロファイルを指定してください。
+
+```sh
+iyen doctor
+iyen serve
+# Separate operator shell:
+iyen pi --model MODEL --effort LEVEL --cwd /absolute/project
+iyen status lead
+iyen health
+```
+
+設定は `IYEN_PI_CONFIG` または `${XDG_CONFIG_HOME:-$HOME/.config}/iyen/pi.json`、
+状態は `IYEN_PI_STATE_DIR` で選択します。リモートは `--on MACHINE` を使います。
+詳細は `iyen help` を参照してください。インストール済みの `dori` も同じ Pi コマンドを実行します。
+
+`iyen codex`、`iyen omp`、旧 Python 有効化スクリプトと旧リード起動・接続経路は削除されました。
+Codex/OMP の設定・セッション・メール・履歴は読み取り専用で保持し、Pi は別の状態を使います。
+過去の ID を Pi の対象に変換したり、不確かなメールを自動再送したりしません。
+既存の稼働サービスは別途移行が必要です。
+
+実際の所有者の依頼には元のスレッドで返信し、対象 Slack メッセージには Iyen の
+`eyes` リアクションを付けます。周囲の会話を新しい作業に変換しません。
+範囲・モデル・推論設定・完了条件を指定して委任し、実際の成果物を検証します。
+
+[Setup](skills/dori-mode/references/setup.md) ·
+[Commands](skills/dori-mode/references/scripts.md) ·
+[Historical compatibility](skills/dori-mode/references/legacy-compat.md) ·
+[Iyen skill](skills/iyen/SKILL.md)
 
 ```sh
 cd skills/dori-mode/scripts
-bun install --frozen-lockfile
-bun link
-# Configure ~/.dori-codex/config.json from references/config.example.json
-export DORI_CONFIG="$HOME/.dori-codex/config.json"
-dori doctor
-dori serve
-# In the existing Codex session:
-python3 /path/to/iyen/skills/iyen/scripts/activate.py start --session UUID --pane PANE
-```
-
-既存設定を上書きせず、旧ワーカーを停止してから migrate を実行してください。進行中のレーンには停止確認と引き継ぎ文書が必要です。旧セッション ID は Codex thread ID に変換しません。実際のメッセンジャーには ACK 後にカーソルを進める ingress アダプターが必要です。
-
-OMP のネイティブ `ask` を禁止するものではありません。対応するネイティブ SDK では、実際に待機している質問・選択・入力・承認を元の所有者スレッドへ送り、回答を同じネイティブ UI 要求に返します。通常の会話はリードだけが受信し、UI 回答は要求 ID・セッション・コントローラー世代・所有者・スレッドを検証します。曖昧な回答、期限切れ、ローカルで完了した要求は承認しません。既存プロセスにはサービス再起動だけでは追加されず、ネイティブ更新で世代が変わる場合は明示的な再接続検証が必要です。
-
-```sh
-dori migrate --dry-run
-dori migrate --apply --handoff-file /path/to/handoff.json
 bun test
 bun run typecheck
 ```
-
-- [Complete runtime guide (English)](README.md)
-- [Setup](skills/dori-mode/references/setup.md)
-- [CLI / ingress / recovery](skills/dori-mode/references/scripts.md)
-- [Sessions](skills/dori-mode/references/sessions.md)
-- [Technical specification](docs/specs/codex-runtime-migration.md)
-
-依頼の振り分け前に `dori work similar --title "作業"` で履歴を確認し、類似作業が `workThresholdSec`（既定120秒）以上ならレーンへ委任します。小さな直接作業は `dori work start --title "作業"` / `dori work stop ID` で計測し、最終報告に開始・終了時刻と所要秒数を含めます。複雑な作業は範囲と完了条件を明示したレーンへ分割し、統合後に検証します。リードは起動時に返される専用 bridge の `work similar`、`work start`、`work stop` を使います。
 
 MIT.

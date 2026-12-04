@@ -6,7 +6,7 @@ import type { RuntimeControl } from "./runtime/types.ts";
 import { checkDone, type SignalIo } from "./signals.ts";
 export type FlowDeps = {
   run: Runner; clock: Clock; registry: Registry; config: DoriConfig; runtime: RuntimeControl;
-  exists?: (path: string) => boolean; signalIo?: SignalIo;
+  exists?: (path: string) => boolean | Promise<boolean>; signalIo?: SignalIo;
   post?: (id: string, hook: ArgvTemplate, values: Record<string, string>) => Promise<void>;
   queueInput?: (key: string, text: string, operationId: string) => Promise<void>;
 };
@@ -41,7 +41,7 @@ export const discoverWorktrees = async (lane: Lane, _run?: Runner, _roots?: read
 export const unpushedWork = async (deps: FlowDeps, lane: Lane): Promise<string[]> => {
   const reasons: string[] = [];
   for (const wt of await discoverWorktrees(lane)) {
-    if (!(deps.exists ?? existsSync)(wt)) continue;
+    if (!await (deps.exists ?? existsSync)(wt)) continue;
     const dirty = await deps.run(["git", "-C", wt, "status", "--porcelain", "--untracked-files=all"]);
     const ahead = await deps.run(["git", "-C", wt, "rev-list", "--count", "HEAD", "--not", "--remotes"]);
     if (dirty.code !== 0 || ahead.code !== 0 || !/^\d+$/.test(ahead.out.trim())) reasons.push(`git state unreadable in ${wt}`);
@@ -89,14 +89,15 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
   const cleanup: string[] = [];
   try { await deps.runtime.stop(lane.key); cleanup.push("runtime stopped"); }
   catch { return { closed: false, lines: [...lines, `REFUSED ${lane.key}: runtime stop unconfirmed`] }; }
-  for (const wt of (await discoverWorktrees(fenced)).filter(deps.exists ?? existsSync)) {
+  for (const wt of await discoverWorktrees(fenced)) {
+    if (!await (deps.exists ?? existsSync)(wt)) continue;
     // Recheck immediately before each destructive step, including cleanup retries.
     const blocked = await unpushedWork(deps, { ...fenced, worktrees: [wt] });
     if (blocked.length) return { closed: false, lines: [...lines, ...blocked] };
     const head = await deps.run(["git", "-C", wt, "rev-parse", "HEAD"]);
     const branch = await deps.run(["git", "-C", wt, "branch", "--show-current"]);
-    if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(head.out)) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: cannot save worktree resume point`] };
-    await deps.registry.update(lane.key, l => ({ ...l, resumeRefs: { ...l.resumeRefs, [wt]: { sha: head.out, branch: branch.code === 0 ? branch.out || undefined : undefined } } }));
+    if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(head.out.trim())) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: cannot save worktree resume point`] };
+    await deps.registry.update(lane.key, l => ({ ...l, resumeRefs: { ...l.resumeRefs, [wt]: { sha: head.out.trim(), branch: branch.code === 0 ? branch.out.trim() || undefined : undefined } } }));
     const result = await deps.run(["git", "-C", fenced.repository ?? deps.config.defaultCwd, "worktree", "remove", wt]);
     if (result.code !== 0) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: worktree cleanup failed`] };
     cleanup.push(`worktree ${wt} removed`);
@@ -119,9 +120,10 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
   await deps.registry.update(lane.key, current => withStatus(current, "closed", note, iso(deps.clock), { closedAt: iso(deps.clock), receipt: { previous: current.receipt, cleanup } }));
   return { closed: true, lines: [...lines, `CLOSED ${lane.key}`] };
 };
-export const watchTick = async (deps: FlowDeps): Promise<string[]> => {
+export const watchTick = async (base: FlowDeps, forLane: (lane: Lane) => FlowDeps = () => base): Promise<string[]> => {
   const lines: string[] = [];
-  for (let lane of await deps.registry.open()) {
+  for (let lane of await base.registry.open()) {
+    const deps = forLane(lane);
     if (lane.role === "lead" || lane.retirement || isRemovedOmpLane(lane)) continue;
     if (statusOf(lane) === "verified-done" && lane.cleanupFence) { lines.push(...(await closeLane(deps, lane, "Cleanup recovery")).lines); continue; }
     if (statusOf(lane) !== "done-claimed" || !lane.claim) continue;

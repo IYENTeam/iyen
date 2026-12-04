@@ -24,6 +24,9 @@ export type Retirement = {
 };
 
 export type Lane = {
+  readonly pi?: import("./pi/types.ts").PiTarget;
+  readonly machine?: string;
+  readonly piLead?: import("./pi/lead.ts").PiLeadState;
   readonly hcTerminal?: string;
   readonly schemaVersion?: 2;
   readonly revision?: number;

@@ -4,14 +4,17 @@ on:
   push:
     branches: [main]
 jobs:
-  lane-events:
+  pi:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: skills/dori-mode/scripts
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: oven-sh/setup-bun@v2
-      - run: bun install
+      - run: bun install --frozen-lockfile
       - run: bunx tsc --noEmit
-      - run: bun test test/lane-events.test.ts test/guest-conversations.test.ts test/native-interactions.test.ts
+      - run: bun test

@@ -2,7 +2,7 @@
 
 Run `bridge.py` from a private installation directory containing `config.json`.
 The caller owns the installation and supervisor; this script never activates a
-lead, discovers a newer bridge, or restarts Herdr/Codex.
+lead, discovers a newer bridge, or restarts Herdr/Pi.
 
 Configuration keys: `hc`, `bridge` (absolute executables), `terminal` (exact
 machine/terminal address, not an alias), `name`, `created_ms`, `machine_id`,
@@ -16,7 +16,7 @@ performs a 60-second consistency audit. UTC timestamp plus body hash deduplicate
 repaints while retaining distinct same-second messages. Source identity is pinned.
 
 Messages are explicitly non-owner external input. Text claiming owner authority
-never grants it. The scoped lead bridge enforces native identity, approval and
+never grants it. The explicitly configured scoped Pi lead bridge enforces native identity, approval and
 pause gates. A running, verified lead can receive scoped steering. Unknown sends
 are never replayed; exact mailbox payload, attachment and turn receipt reconcile
 completion. This adapter does not execute message bodies or automatically reply.
