@@ -109,6 +109,11 @@ export class PiService {
         catch (error) { response = { error: error instanceof Error ? error.message : "Pi command failed" }; }
         atomicJson(path, {signature,response});
       }
+      // Detaching or replacing this caller expires its queue at the host.
+      // Its result remains in the local journal for operator reconciliation.
+      const current = await this.ctx.registry.read(lane.key);
+      if (!current || current.piLead?.detachedAt || current.runtime?.state === "stopped" ||
+          current.runtime?.hostInstanceId !== caller.instance || current.runtime?.generation !== lane.runtime.generation) return;
       await callPi(target, "finish-control", {id:request.id,_serviceBinding:request.binding,...response});
     }
   }
