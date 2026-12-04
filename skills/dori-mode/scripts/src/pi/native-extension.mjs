@@ -1,4 +1,5 @@
 // Official Pi extension API only. No RPC client, session writer, or process discovery.
+import { createServiceController } from './host.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -34,7 +35,10 @@ export function installNativePi(pi, spec) {
   const claimedMessages = new Map();
   let ctx, identity, timer, stopped = false, failed = false, held = false, serial = Promise.resolve(), activeInput;
   const processing = new Set();
-  const persist = () => atomic(stateFile, { instance: spec.instance, bootId, held, operations, controls });
+  const durable = { controls };
+  const persist = () => atomic(stateFile, { instance: spec.instance, bootId, held, operations, ...durable });
+  const publish = () => atomic(manifest, { ...identity, pid: stopped ? null : process.pid, stopped, bootId, serviceBinding: durable.serviceBinding ?? null });
+  const ownership = createServiceController(durable, persist, publish, () => stopped);
   const exclusive = fn => { const result = serial.then(fn); serial = result.catch(() => {}); return result; };
   const caps = () => ({ inspect: true, input: typeof pi.sendUserMessage === 'function', operation: true,
     hold: typeof ctx?.abort === 'function', release: true, stop: typeof ctx?.shutdown === 'function',
@@ -50,7 +54,7 @@ export function installNativePi(pi, spec) {
     return { ...identity, threadId: identity.sessionId, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       effort: pi.getThinkingLevel(), state: failed ? 'failed' : prompts.size ? 'waiting_approval' : running || pending ? 'running' : 'idle',
       goal: null, held, inputReady: !held && !failed && !running && !pending && !prompts.size && !activeInput,
-      capabilities: caps(), native: true };
+      capabilities: caps(), native: true, serviceBinding: durable.serviceBinding ?? null };
   }
   function reconcile(operationId, text) {
     check(); const op = operations[required(operationId, 'operationId')]; if (!op) return {};
@@ -90,30 +94,32 @@ export function installNativePi(pi, spec) {
       throw Error('Native input outcome unknown; reconcile operation, never replay');
     } finally { activeInput = undefined; }
   }
-  function pruneControls() {
-    let changed = false;
-    for (const request of Object.values(controls)) if (!request.done && request.expiresAt <= Date.now()) { request.done = true; request.error = 'Scoped control expired'; changed = true; }
-    if (changed) persist();
-  }
-  async function control(args, signal) {
-    check(); const id = required(args.id || randomUUID(), 'id'), action = required(args.action, 'action');
-    if (!args.args || typeof args.args !== 'object' || Array.isArray(args.args)) throw Error('Invalid control args');
-    const payload = { ...args.args, operationId: args.args.operationId || id };
-    let request = controls[id];
-    if (request && (request.action !== action || JSON.stringify(request.args) !== JSON.stringify(payload))) throw Error('Control ID reused with different payload');
-    if (!request) { request = controls[id] = { id, action, args: payload, expiresAt: Date.now() + 115_000 }; persist(); }
-    while (!request.done && !stopped) {
-      pruneControls(); if (request.done) break;
-      if (signal?.aborted) { request.done = true; request.error = 'Scoped control aborted'; persist(); break; }
-      await sleep(25);
-    }
-    if (!request.done || request.error) throw Error(request.error || 'Native Pi stopped'); return request.result ?? null;
-  }
   async function dispatch(action, args = {}) {
     check();
+    if (ownership.handles(action)) return ownership.dispatch(action, args);
     if (action === 'inspect') return snapshot();
     if (action === 'operation') return reconcile(args.operationId, args.text);
-    if (action === 'input') return exclusive(() => input(args));
+    if (action === 'failures') {
+      const entries = new Map(ctx.sessionManager.getEntries().map(entry => [entry.id, entry]));
+      const receipts = new Map(Object.values(operations).filter(op => op.turnId).map(op => [op.entryId, op.turnId]));
+      const failures = [];
+      for (const entry of entries.values()) {
+        if (entry.message?.role !== 'assistant' || entry.message.stopReason !== 'error') continue;
+        const seen = new Set();
+        let parent = entries.get(entry.parentId);
+        while (parent && parent.message?.role !== 'user' && !seen.has(parent.id)) {
+          seen.add(parent.id);
+          parent = entries.get(parent.parentId);
+        }
+        if (receipts.has(parent?.id)) failures.push({ turnId: receipts.get(parent.id), error: { message: 'Pi provider returned an error' } });
+      }
+      return failures;
+    }
+    if (action === 'approvals') return [...prompts.values()].filter(prompt => prompt.expiresAt > Date.now());
+    return ownership.mutate(args, () => mutate(action, args));
+  }
+  async function mutate(action, args) {
+    if (action === 'input') return exclusive(() => { ownership.assertMutation(args); return input(args); });
     if (action === 'hold') {
       if (!caps().hold) throw Error('Native Pi abort unsupported'); held = true; persist(); ctx.abort();
       const deadline = Date.now() + 5000;
@@ -125,16 +131,7 @@ export function installNativePi(pi, spec) {
       if (failed || !ctx.isIdle() || ctx.hasPendingMessages() || prompts.size) throw Error('Native Pi cannot release while busy, failed or awaiting local approval');
       held = false; persist(); return snapshot();
     }
-    if (action === 'approvals') return [...prompts.values()].filter(prompt => prompt.expiresAt > Date.now());
     if (action === 'approval') throw Error('Native TUI approval replies unsupported by official Pi API; answer in exact TUI');
-    if (action === 'control') return control(args);
-    if (action === 'take-control') { pruneControls(); return Object.values(controls).filter(request => !request.done).map(({ id, action, args, expiresAt }) => ({ id, action, args, expiresAt })); }
-    if (action === 'finish-control') {
-      pruneControls(); const request = controls[required(args.id, 'id')]; if (!request) throw Error('Unknown control request');
-      const result = args.error !== undefined ? { error: String(args.error) } : { result: args.result ?? null };
-      if (request.done && JSON.stringify(request.error !== undefined ? { error: request.error } : { result: request.result }) !== JSON.stringify(result)) throw Error('Expired or conflicting control completion');
-      Object.assign(request, result, { done: true }); persist(); return { acknowledged: true };
-    }
     if (action === 'stop') {
       if (!caps().stop) throw Error('Native Pi shutdown unsupported'); held = true; persist();
       // Flush the spool response before asking the TUI to gracefully exit.
@@ -163,13 +160,13 @@ export function installNativePi(pi, spec) {
     const sessionId = required(ctx.sessionManager.getSessionId(), 'official session ID'), sessionFile = required(ctx.sessionManager.getSessionFile(), 'official session file');
     if (!isAbsolute(sessionFile) || realpathSync(ctx.cwd) !== spec.cwd) throw Error('Native Pi persistent session or cwd unavailable');
     identity = { ...spec, sessionId, sessionFile, native: true };
-    check(); persist(); atomic(manifest, { ...identity, pid: process.pid, bootId }); timer = setInterval(poll, 20);
+    check(); persist(); publish(); timer = setInterval(poll, 20);
   });
   // Fence session replacement while the address is bound to this exact identity.
   for (const event of ['session_before_switch', 'session_before_fork', 'session_before_tree']) pi.on(event, () => ({ cancel: true }));
   pi.on('session_shutdown', () => {
     stopped = true; clearInterval(timer);
-    if (identity) atomic(manifest, { ...identity, pid: null, bootId, stopped: true });
+    if (identity) publish();
   });
   pi.on('input', event => {
     if (held && event.source === 'extension') return { action: 'handled' };
@@ -192,7 +189,7 @@ export function installNativePi(pi, spec) {
   });
   pi.registerTool({ name: 'iyen_control', label: 'Iyen control', description: 'Call the scoped Iyen service. Authority is enforced for this exact session.',
     parameters: { type: 'object', properties: { action: { type: 'string' }, args: { type: 'object', additionalProperties: true } }, required: ['action'], additionalProperties: false },
-    async execute(id, args, signal) { const result = await control({ id, action: args.action, args: args.args || {} }, signal); return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result }; } });
+    async execute(id, args, signal) { const result = await ownership.dispatch('control', { id, action: args.action, args: args.args || {}, _serviceBinding: durable.serviceBinding ?? null }); return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result }; } });
   return { dispatch, close: () => { clearInterval(timer); stopped = true; }, snapshot };
 }
 

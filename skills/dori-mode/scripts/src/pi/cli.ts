@@ -17,6 +17,7 @@ const defaults: PiCliDeps = {
   serve: async cfg => (await import("./service.ts")).servePi(cfg),
   doctor: async cfg => (await import("./config.ts")).piDoctor(cfg),
   local: async (command, cfg, key, rest, opt, values) => {
+    if (command === "prepare") return (await import("./native.ts")).prepareNativePi(cfg, { cwd: opt("cwd") ?? process.cwd(), on: opt("on"), model: opt("model") ?? "", effort: opt("effort") ?? "" });
     if (command === "paths") return { config_path: (await import("./config.ts")).piConfigPath(), state_dir: cfg.common.stateDir, persona_dir: cfg.common.personaDir, local: cfg.local, machines: cfg.machines };
     if (command === "watchdog") {
       if (key === "install") return (await import("./config.ts")).handlePiWatchdog(cfg, key, Boolean(values.apply));
@@ -33,6 +34,7 @@ const defaults: PiCliDeps = {
 export const piHelp = `iyen — native Pi messenger lead and lanes
 
   pi --model MODEL --effort LEVEL [--on MACHINE] [--cwd DIR]
+  prepare --cwd DIR --model MODEL --effort LEVEL [--on MACHINE]
   doctor | serve | status [key] | health | paths
   watchdog once|loop|status|install [--apply]
   lead-activate --thread-id UUID --pane ID --cwd DIR
@@ -143,7 +145,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
     output(await deps.local("watchdog", config, mode, rest, opt, values));
     return 0;
   }
-  if (["paths", "migrate"].includes(command)) { output(await deps.local(command, config, key, rest, opt, values)); return 0; }
+  if (["prepare", "paths", "migrate"].includes(command)) { output(await deps.local(command, config, key, rest, opt, values)); return 0; }
   if (!scopedInvocation && ["heavy", "send", "presence", "transcribe", "inbound"].includes(command)) { await deps.local(command, config, key, rest, opt, values); return Number(process.exitCode ?? 0); }
   const text = opt("text-file") ? await deps.readText(need("text-file")) : opt("text");
   const operationId = opt("operation-id") ?? crypto.randomUUID();

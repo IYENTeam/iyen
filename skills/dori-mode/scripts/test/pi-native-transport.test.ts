@@ -21,7 +21,7 @@ if(action==='exec'){
 }else if(action==='run'){
  const spec=JSON.parse(Buffer.from(args.at(-1),'base64url').toString()),on=args.includes('--on')?at('--on'):undefined;
  const labels={};for(let i=0;i<args.length;i++)if(args[i]==='--label'){const v=args[++i],eq=v.indexOf('=');labels[v.slice(0,eq)]=v.slice(eq+1)}
- const address=(on?on+'/':'')+'t101';s.spec=spec;s.terminal={address,state:'live',cwd:spec.cwd,foreground:{cwd:spec.cwd},labels};save(s);
+ const address=(on?on+'/':'')+'t101';s.spec=spec;s.terminal={address,state:'live',cwd:spec.cwd,foreground:{name:"node",cwd:spec.cwd},labels};save(s);
  if(s.mode==='run-unknown'){process.exitCode=124;}else process.stdout.write(JSON.stringify({address:s.mode==='wrong-address'?'t999':address}));
 }else if(action==='get'){
  if(args.at(-1)!==s.terminal.address)process.exit(3);

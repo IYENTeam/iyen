@@ -126,3 +126,5 @@ machine smoke tests require the intended isolated installation and authorization
 Historical specifications under `docs/specs/` describe earlier designs.
 
 MIT.
+
+An existing interactive Pi lead can be prepared with `iyen prepare`. See [native Pi preparation](skills/dori-mode/references/pi-native-prepare.md).

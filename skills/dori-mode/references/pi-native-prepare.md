@@ -17,7 +17,7 @@ prepareNativePi(cfg: PiConfig, {
 }>
 ```
 
-The operator prepares one ordinary interactive upstream Pi 1.8.x TUI in HC. It does not attach a lead or send any prompt. The parent CLI may expose this as `iyen prepare`; attach the returned exact address using the existing lead attach operation. `target` is compatible with `inspectPiTerminal`, `callPi` and `stopPi` from `transport.ts`.
+The operator prepares one ordinary interactive upstream Pi 1.8.x TUI in HC. It does not attach a lead or send any prompt. Run `iyen prepare --cwd /absolute/path --model PROVIDER/MODEL --effort high`, then pass its address and session ID to `iyen lead-attach`. `target` is compatible with `inspectPiTerminal`, `callPi` and `stopPi` from `transport.ts`.
 
 The selected machine must explicitly configure absolute `node`, official `binary`, and private `root` paths. An optional `agentDir` selects that machine's existing native Pi profile. Credentials are never copied. Native tools, discovered extensions, settings and the interactive terminal remain available. The launcher verifies the installed package name, supported version and actual CLI entrypoint. There is one Pi process, running its normal TUI; there is no background RPC Pi writer.
 

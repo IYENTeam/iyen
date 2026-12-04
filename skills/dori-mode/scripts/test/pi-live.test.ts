@@ -182,7 +182,8 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
       await exec(["git","-C",cwd,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-m","base"]);
       await exec(["git","-C",cwd,"push",bare,"main:refs/heads/main"]);
       await exec(["git","-C",cwd,"fetch",bare,"main:refs/remotes/origin/main"]);
-      const launched = await owner.cli("launch", key, "--worktree", "--title", key, "--brief", brief, "--done", 'command ["/usr/bin/true"]', "--cwd", cwd, "--model", model, "--effort", effort, ...(on ? ["--on", on] : []));
+      const launch = on ? owner.cli : async (...args: string[]) => JSON.parse(await hc(["exec","--",join(lead.pi.controlDir,"bin","iyen"), ...args]));
+      const launched = await launch("launch", key, "--worktree", "--title", key, "--brief", brief, "--done", 'command ["/usr/bin/true"]', "--cwd", cwd, "--model", model, "--effort", effort, ...(on ? ["--on", on] : []));
       expect(launched.startup).toStartWith("STARTUP_OK");
       const lane = owner.row(key); targets.push(lane.pi);
       expect(lane.pi.machine).toBe(on);
@@ -235,6 +236,15 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
     expect(replaced.runtime.hostInstanceId).not.toBe(attached.runtime.hostInstanceId);
     await borrower.cli("lead-detach", "--instance", replaced.runtime.hostInstanceId, "--generation", String(replaced.runtime.generation));
     expect(borrower.row("lead").piLead.detachedAt).toBeString();
+    const prepared = await borrower.cli("prepare", "--cwd", root, "--model", model, "--effort", effort);
+    targets.push(prepared.target);
+    await borrower.cli("lead-attach", "--address", prepared.address, "--session-id", prepared.sessionId, "--cwd", root);
+    const nativeLead = borrower.row("lead");
+    const nativeStatus = await hc(["exec","--",join(prepared.target.controlDir,"bin","iyen"),"status","lead"]);
+    expect(nativeStatus).toContain(prepared.sessionId);
+    const nativeReceipt = await borrower.cli("input","lead","--operation-id","native-attached-input","--text-file",payload);
+    expect(nativeReceipt.turnId).toStartWith("pi-entry:" + prepared.sessionId + ":");
+    await borrower.cli("lead-detach","--instance",nativeLead.runtime.hostInstanceId,"--generation",String(nativeLead.runtime.generation));
     // Direct host inspect proves both borrowed upstream processes survived.
     for (const target of [lead.pi, next.pi]) {
       const inspected = JSON.parse(await hc(["exec", "--stdin", ...(target.machine ? ["--on", target.machine] : []), "--", target.node, join(dirname(target.controlDir), "host.mjs"), "call", target.controlDir, target.instance, "inspect"], "{}"));

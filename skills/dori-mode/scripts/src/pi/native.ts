@@ -32,7 +32,7 @@ const write=(name,source)=>{const file=path.join(root,name);try{const s=fs.lstat
 for(const [name,source] of Object.entries(p.files))write(name,source);
 const bin=path.join(controlDir,'bin');privateDir(bin);
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
-fs.writeFileSync(path.join(bin,'iyen'),'#!/bin/sh\nexec '+quote(p.node)+' '+quote(path.join(root,'host.mjs'))+' control '+quote(controlDir)+' '+quote(p.instance)+' "$@"\n',{mode:0o700,flag:'wx'});
+fs.writeFileSync(path.join(bin,'iyen'),'#!/bin/sh\nexec '+quote(p.node)+' '+quote(path.join(root,'host.mjs'))+' cli '+quote(controlDir)+' '+quote(p.instance)+' "$@"\n',{mode:0o700,flag:'wx'});
 process.stdout.write(JSON.stringify({cwd,root,controlDir}));
 `;
 
@@ -56,7 +56,7 @@ export async function prepareNativePi(cfg: PiConfig, options: NativePiOptions): 
   if (deployed.code !== 0) throw Error(`Native Pi deployment failed: ${deployed.err}`);
   const paths = JSON.parse(deployed.out) as { cwd: string; root: string; controlDir: string };
   if (![paths.cwd, paths.root, paths.controlDir].every(absolute) || paths.controlDir !== join(paths.root, hash(instance))) throw Error("Invalid native deployment identity");
-  const base = { machine: on, instance, key: "lead", cwd: paths.cwd, controlDir: paths.controlDir, node: machine.node };
+  const base = { ...(on ? {machine: on} : {}), instance, key: "lead", cwd: paths.cwd, controlDir: paths.controlDir, node: machine.node };
   const fingerprint = hash([on ?? "", instance, base.cwd, base.key, base.controlDir, base.node]);
   const labels: Record<string, string> = { "dori.managed": "1", "dori.backend": "hc-pi", "dori.pi.mode": "native", "dori.pi.instance": instance,
     "dori.pi.key": "lead", "dori.pi.cwd": base.cwd, "dori.pi.control-dir": base.controlDir, "dori.pi.node": base.node, "dori.pi.fingerprint": fingerprint };
