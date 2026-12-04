@@ -29,7 +29,25 @@ const cwd=fs.realpathSync(p.cwd),root=privateDir(p.root),controlDir=path.join(ro
 if(fs.existsSync(controlDir))throw Error('Native instance already exists');privateDir(controlDir);
 fs.accessSync(p.binary,fs.constants.X_OK);
 const write=(name,source)=>{const file=path.join(root,name);try{const s=fs.lstatSync(file);if(s.isSymbolicLink()||!s.isFile()||(s.mode&0o077)||(process.getuid&&s.uid!==process.getuid()))throw Error('Unsafe native Pi artifact')}catch(e){if(e.code!=='ENOENT')throw e}const temp=file+'.'+p.instance+'.tmp';fs.writeFileSync(temp,source,{mode:0o600,flag:'wx'});fs.renameSync(temp,file)};
-for(const [name,source] of Object.entries(p.files))write(name,source);
+const digest=source=>require('node:crypto').createHash('sha256').update(source).digest('hex');
+for(const [name,source] of Object.entries(p.files)){
+  if(name!=='native-extension.mjs'){write(name,source);continue}
+  // Pi loads .mjs by canonical URL. A version-specific target makes /reload
+  // pick up changed code in the same Node process.
+  const host=p.files['host.mjs'],helper='native-host-'+digest(host)+'.mjs';
+  write(helper,host);
+  const entrySource=source.replace("from './host.mjs'","from './"+helper+"'");
+  const version='native-extension-'+digest(entrySource)+'.mjs';
+  const entry=path.join(root,name),temp=entry+'.'+p.instance+'.link';
+  try {
+    const stat=fs.lstatSync(entry);
+    if(stat.isSymbolicLink()){
+      if(!/^native-extension-[a-f0-9]{64}\.mjs$/.test(fs.readlinkSync(entry)))throw Error('Unsafe native extension link');
+    }else if(!stat.isFile()||(stat.mode&0o077)||(process.getuid&&stat.uid!==process.getuid()))throw Error('Unsafe native extension path');
+  }catch(e){if(e.code!=='ENOENT')throw e}
+  write(version,entrySource);
+  fs.symlinkSync(version,temp);fs.renameSync(temp,entry);
+}
 fs.writeFileSync(path.join(controlDir,'instructions.md'),p.instructions,{mode:0o600,flag:'wx'});
 const bin=path.join(controlDir,'bin');privateDir(bin);
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";

@@ -27,18 +27,23 @@ export function installNativePi(pi, spec) {
   if (![spec.cwd, spec.controlDir].every(isAbsolute)) throw Error('Native Pi paths must be absolute');
   const dir = spec.controlDir, manifest = join(dir, 'host.json'), stateFile = join(dir, 'native-state.json');
   privateDir(dir); for (const name of ['requests', 'responses', 'sessions']) privateDir(join(dir, name));
-  // A prepared identity is single-use. A stale manifest is evidence to reconcile, never permission to restart.
-  if (existsSync(manifest) || existsSync(stateFile)) throw Error('Native Pi instance already prepared; reconcile exact target');
-  const lease = openSync(join(dir, 'native-lease.json'), 'wx', 0o600);
-  try { writeFileSync(lease, JSON.stringify({ instance: spec.instance })); fsyncSync(lease); } finally { closeSync(lease); }
+  const ticketFile = join(dir, 'native-reload.json'), leaseFile = join(dir, 'native-lease.json');
+  const restoring = existsSync(manifest) || existsSync(stateFile);
+  if (restoring) {
+    if (!existsSync(ticketFile)) throw Error('Native Pi instance already prepared; reconcile exact target');
+  } else {
+    const lease = openSync(leaseFile, 'wx', 0o600);
+    try { writeFileSync(lease, JSON.stringify({ instance: spec.instance })); fsyncSync(lease); } finally { closeSync(lease); }
+  }
   const bootId = randomUUID(), operations = Object.create(null), controls = Object.create(null), prompts = new Map();
   const claimedMessages = new Map();
-  let ctx, identity, timer, stopped = false, failed = false, held = false, serial = Promise.resolve(), activeInput;
+  let ctx, identity, timer, shutdownTimer, stopped = false, failed = false, held = false, serial = Promise.resolve(), activeInput;
   const processing = new Set();
   const durable = { controls };
-  const persist = () => atomic(stateFile, { instance: spec.instance, bootId, held, operations, ...durable });
+  const saveState = () => atomic(stateFile, { instance: spec.instance, bootId, held, operations, ...durable });
+  const persist = () => { if (!stopped) saveState(); };
   const publish = () => atomic(manifest, { ...identity, pid: stopped ? null : process.pid, stopped, bootId, serviceBinding: durable.serviceBinding ?? null });
-  const ownership = createServiceController(durable, persist, publish, () => stopped);
+  const ownership = createServiceController(durable, persist, () => { if (!stopped) publish(); }, () => stopped);
   const exclusive = fn => { const result = serial.then(fn); serial = result.catch(() => {}); return result; };
   const caps = () => ({ inspect: true, input: typeof pi.sendUserMessage === 'function', operation: true,
     hold: typeof ctx?.abort === 'function', release: true, stop: typeof ctx?.shutdown === 'function',
@@ -135,7 +140,7 @@ export function installNativePi(pi, spec) {
     if (action === 'stop') {
       if (!caps().stop) throw Error('Native Pi shutdown unsupported'); held = true; persist();
       // Flush the spool response before asking the TUI to gracefully exit.
-      setTimeout(() => ctx.shutdown(), 50); return { stopped: true };
+      shutdownTimer = setTimeout(() => ctx.shutdown(), 50); return { stopped: true };
     }
     throw Error(`Unknown native Pi action: ${action}`);
   }
@@ -151,7 +156,7 @@ export function installNativePi(pi, spec) {
         .catch(() => { failed = true; }).finally(() => { try { unlinkSync(file); } catch {} processing.delete(name); });
     }
   }
-  pi.on('session_start', (_event, context) => {
+  pi.on('session_start', (event, context) => {
     ctx = context;
     if (identity) { check(); return; }
     if (ctx.mode !== 'tui' || !ctx.hasUI || !['isIdle', 'hasPendingMessages', 'abort', 'shutdown'].every(name => typeof ctx[name] === 'function') ||
@@ -159,14 +164,44 @@ export function installNativePi(pi, spec) {
         !['getSessionId', 'getSessionFile', 'getEntries'].every(name => typeof ctx.sessionManager?.[name] === 'function')) throw Error('Official native Pi TUI API unavailable');
     const sessionId = required(ctx.sessionManager.getSessionId(), 'official session ID'), sessionFile = required(ctx.sessionManager.getSessionFile(), 'official session file');
     if (!isAbsolute(sessionFile) || realpathSync(ctx.cwd) !== spec.cwd) throw Error('Native Pi persistent session or cwd unavailable');
+    if (restoring) {
+      const previous = read(manifest), ticket = read(ticketFile), saved = read(stateFile);
+      if (event.reason !== 'reload' || !previous.stopped || previous.pid !== null || ticket.pid !== process.pid ||
+          !Number.isFinite(ticket.expiresAt) || ticket.expiresAt <= Date.now() ||
+          previous.instance !== spec.instance || previous.controlDir !== dir || previous.cwd !== spec.cwd ||
+          previous.sessionId !== sessionId || previous.sessionFile !== sessionFile || read(leaseFile).instance !== spec.instance ||
+          ticket.instance !== spec.instance || ticket.sessionId !== sessionId || ticket.sessionFile !== sessionFile ||
+          ticket.bootId !== previous.bootId || saved.bootId !== previous.bootId || saved.instance !== spec.instance) {
+        throw Error('Native Pi reload identity mismatch');
+      }
+      unlinkSync(ticketFile);
+      Object.assign(operations, saved.operations);
+      Object.assign(controls, saved.controls);
+      for (const key of ['serviceBinding', 'retiredBindings', 'executingControl']) {
+        if (Object.hasOwn(saved,key)) durable[key] = saved[key];
+      }
+      held = saved.held;
+    }
     identity = { ...spec, sessionId, sessionFile, native: true };
     check(); persist(); publish(); timer = setInterval(poll, 20);
   });
   // Fence session replacement while the address is bound to this exact identity.
   for (const event of ['session_before_switch', 'session_before_fork', 'session_before_tree']) pi.on(event, () => ({ cancel: true }));
-  pi.on('session_shutdown', () => {
-    stopped = true; clearInterval(timer);
-    if (identity) publish();
+  pi.on('session_shutdown', async event => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    clearTimeout(shutdownTimer);
+    // Pi waits for this hook before installing the new extension. Drain requests
+    // under their original boot so late callbacks cannot write the new manifest.
+    while (processing.size) await sleep(20);
+    if (!identity) return;
+    saveState();
+    if (identity && event.reason === 'reload') {
+      atomic(ticketFile, { instance: spec.instance, bootId, sessionId: identity.sessionId, sessionFile: identity.sessionFile,
+        pid: process.pid, expiresAt: Date.now() + 120_000 });
+    }
+    publish();
   });
   pi.on('input', event => {
     if (held && event.source === 'extension') return { action: 'handled' };
@@ -175,8 +210,8 @@ export function installNativePi(pi, spec) {
     } else if (activeInput) return { action: 'handled' };
     return { action: 'continue' };
   });
-  pi.on('message_end', (event, context) => {
-    if (event.message.role === 'assistant' && event.message.stopReason === 'error') failed = true;
+  pi.on('message_end', (event) => {
+    // A provider error ends one turn. The TUI remains available for the next input.
     if (!activeInput?.claimed || event.message.role !== 'user' || textOf(event.message) !== activeInput.text) return;
     // Pi persists after message_end hooks. Reconcile the exact object via the official manager after persistence.
     claimedMessages.set(activeInput.id, event.message);
