@@ -120,6 +120,39 @@ describe("official native Pi extension contract", () => {
     await expect(Promise.resolve().then(() => installNativePi(api, spec))).rejects.toThrow("already prepared");
     header.id = "replaced"; await expect(runtime.dispatch("inspect")).rejects.toThrow("identity changed");
   });
+  test("a failed provider turn remains observable and leaves the next turn available", async () => {
+    const receipt = await runtime.dispatch("input",{ text:"first", operationId:"first" });
+    const message = { role:"assistant", stopReason:"error" };
+    emit("message_end",{message});
+    entries.push({id:"failed-turn", parentId:entries[0].id, type:"message",message});
+    writeSession();
+    expect(await runtime.dispatch("failures")).toEqual([{turnId:receipt.turnId, error:{message:"Pi provider returned an error"}}]);
+    expect(await runtime.dispatch("inspect")).toMatchObject({state:"idle",inputReady:true});
+    expect((await runtime.dispatch("input",{text:"second",operationId:"second"})).turnId).toBeString();
+  });
+  test("same-process reload preserves exact native receipts, hold and service binding", async () => {
+    const binding = {serviceId:"s", attachment:"attached", token:"epoch"};
+    const args = {operationId:"persisted",text:"input",_serviceBinding:binding};
+    await runtime.dispatch("bind-service",{binding});
+    const receipt = await runtime.dispatch("input",args);
+    await runtime.dispatch("hold",{_serviceBinding:binding});
+    const old = JSON.parse(readFileSync(join(spec.controlDir,"host.json"),"utf8"));
+    emit("session_shutdown",{reason:"reload"});
+    runtime = installNativePi(api,spec);
+    emit("session_start",{reason:"reload"});
+    expect(await runtime.dispatch("inspect")).toMatchObject({sessionId:old.sessionId, held:true, serviceBinding:binding});
+    expect(await runtime.dispatch("operation",args)).toEqual(receipt);
+    expect(JSON.parse(readFileSync(join(spec.controlDir,"host.json"),"utf8")).bootId).not.toBe(old.bootId);
+    expect(existsSync(join(spec.controlDir,"native-reload.json"))).toBe(false);
+    await expect(runtime.dispatch("release",{_serviceBinding:{...binding,token:"other"}})).rejects.toThrow("expired");
+  });
+  test("a reload ticket cannot transfer a session to another identity or a new startup", () => {
+    emit("session_shutdown",{reason:"reload"});
+    runtime = installNativePi(api,spec);
+    expect(() => emit("session_start",{reason:"startup"})).toThrow("reload identity");
+    header.id = "different";
+    expect(() => emit("session_start",{reason:"reload"})).toThrow("reload identity");
+  });
   test("stop uses the official shutdown API and marks manifest stopped", async () => {
     expect(await runtime.dispatch("stop")).toEqual({ stopped: true }); await Bun.sleep(80);
     expect(JSON.parse(readFileSync(join(spec.controlDir, "host.json"), "utf8"))).toMatchObject({ pid: null, stopped: true });
