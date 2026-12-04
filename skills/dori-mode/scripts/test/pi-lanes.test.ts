@@ -204,7 +204,7 @@ test("the actual iyen entrypoint keeps denied launches retryable through the Pi 
     const body = JSON.parse(await Bun.stdin.text());
     return Response.json(body, { status: body.error ? 409 : 200 });
   };`);
-  const invoke = async () => {
+  const invoke = async (expectedCode = 0) => {
     const child = Bun.spawn([process.execPath, "--preload", preload, resolve(import.meta.dir, "../src/iyen.ts"), "launch", "lane-one",
       "--title", "Lane one", "--brief", join(dir, "brief.md"), "--done", 'command ["verify"]',
       "--cwd", localCwd, "--model", profile.model, "--effort", profile.effort, "--worktree", "--operation-id", "entry-launch", "--json"],
@@ -230,12 +230,12 @@ test("the actual iyen entrypoint keeps denied launches retryable through the Pi 
         expect(requests).toBe(1); return out + buffer;
       })();
       const [code, out, err] = await Promise.all([child.exited, output, new Response(child.stderr).text()]);
-      expect({ code, err }).toEqual({ code: 0, err: "" }); return JSON.parse(out);
+      expect({ code, err }).toEqual({ code: expectedCode, err: "" }); return JSON.parse(out);
     } finally { clearTimeout(timer); }
   };
   try {
     resources.memFreePct = 0;
-    expect(await invoke()).toMatchObject({ queued: true, retryable: true, operationId: "entry-launch" });
+    expect(await invoke(4)).toMatchObject({ queued: true, retryable: true, operationId: "entry-launch" });
     const instance = (ctx.operations.get("entry-launch")!.metadata as any).instance;
     expect(ctx.operations.get("entry-launch")?.state).toBe("queued"); expect(await ctx.registry.list()).toEqual([]);
     expect(starts).toEqual([]); expect(commands).toEqual([]); expect(existsSync(join(dir, "briefs"))).toBe(false);

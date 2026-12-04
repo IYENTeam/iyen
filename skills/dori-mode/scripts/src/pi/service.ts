@@ -16,6 +16,7 @@ import { piSocket } from "./client.ts";
 import { deliverPiMail, handleCommon, inspectPiTarget, piFailures, piTarget, putPiMail } from "./common.ts";
 import { createPiContext } from "./context.ts";
 import { acceptPiIngress, startPiIngress } from "./ingress.ts";
+import { handlePiWatchdogNotification } from "./maintenance.ts";
 import { handleLanes } from "./lanes.ts";
 import { handleLead, restoreLead } from "./lead.ts";
 import { callPi } from "./transport.ts";
@@ -74,6 +75,7 @@ export class PiService {
       } else if (lane.key !== "lead" || !leadControls.has(action)) throw new Error("Command requires an operator");
     }
     if (action === "launch" && caller.role === "lead" && typeof args.briefText !== "string") throw new Error("Scoped Pi launch requires briefText from the requesting machine");
+    if (action === "watchdog-notify") return handlePiWatchdogNotification(this.ctx,args,caller);
     if (action === "pi" || action.startsWith("lead-")) return handleLead(this.ctx, action, args, caller);
     if (laneActions.has(action)) return handleLanes(this.ctx, action, args, caller);
     return handleCommon(this.ctx, action, args, caller);
