@@ -1,13 +1,19 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { acquireFileFence } from "../binding-fence.ts";
+import { freshnessTick } from "../freshness.ts";
+import { supervisionTick } from "../supervision.ts";
+import { turnFailure } from "../turn-failure.ts";
+import { postHook } from "../mailbox.ts";
 import { watchTick } from "../done-flow.ts";
 import { readJson } from "../ipc.ts";
 import { atomicJson, SerialQueue } from "../journal.ts";
 import { statusOf, type Lane } from "../registry.ts";
 import { piSocket } from "./client.ts";
-import { handleCommon } from "./common.ts";
+import { deliverPiMail, handleCommon, inspectPiTarget, piFailures, piTarget, putPiMail } from "./common.ts";
 import { createPiContext } from "./context.ts";
 import { acceptPiIngress, startPiIngress } from "./ingress.ts";
 import { handleLanes } from "./lanes.ts";
@@ -45,6 +51,7 @@ const leadControls = new Set([
 export class PiService {
   private readonly queue = new SerialQueue();
   private nextWatch = 0;
+  private nextObservation = 0;
   constructor(readonly ctx: PiContext) {}
 
   handle(action: string, args: Record<string, any>, caller: PiCaller = { role: "admin" }) {
@@ -52,7 +59,7 @@ export class PiService {
   }
 
   ingress(source: string, event: unknown) {
-    return this.queue.run("state", () => acceptPiIngress(this.ctx,source,event));
+    return this.queue.run("state", () => acceptPiIngress(this.ctx,source,event,(action,args) => this.dispatch(action,args,{ role: "admin" })));
   }
 
   private async dispatch(action: string, args: Record<string, any>, caller: PiCaller): Promise<any> {
@@ -99,21 +106,86 @@ export class PiService {
     }
   }
 
+  /** Read-only native failures, tied to exact user-entry receipts by the host. */
+  private async observeFailures(lane: Lane) {
+    if (!lane.pi || !lane.runtime || lane.runtime.state === "stopped" || lane.piLead?.detachedAt) return;
+    await inspectPiTarget(this.ctx, lane);
+    const failures = await callPi(piTarget(lane), "failures");
+    if (!Array.isArray(failures)) throw new Error("Invalid Pi failure observations");
+    await inspectPiTarget(this.ctx, lane);
+    const box = piFailures(this.ctx), prefix = `pi-entry:${lane.pi.sessionId}:`;
+    for (const failure of failures) {
+      if (typeof failure?.turnId !== "string" || !failure.turnId.startsWith(prefix) || failure.turnId.length <= prefix.length || failure.turnId.length > 2048) throw new Error("Invalid native failed-turn receipt");
+      const id = `failed-turn:${lane.key}:${lane.runtime.hostInstanceId}:${lane.runtime.generation}:${failure.turnId}`;
+      if (box.get(id)) continue;
+      const detail = turnFailure(failure.error);
+      box.put({ id, target: lane.key, turnId: failure.turnId, attachmentInstance: lane.runtime.hostInstanceId, source: lane.pi.instance,
+        text: JSON.stringify({ category: detail.category, guidance: detail.guidance.replaceAll("Codex", "Pi") }),
+        metadata: { piTarget: lane.pi, piGeneration: lane.runtime.generation }, state: "queued", at: new Date().toISOString() });
+    }
+  }
+
+  private async notifyFailures() {
+    const ctx = this.ctx, box = piFailures(ctx), failed: string[] = [];
+    for (const failure of box.list()) {
+      if (failure.state !== "queued") continue;
+      try {
+      const lane = await ctx.registry.read(failure.target);
+      if (!lane || statusOf(lane) === "closed" || lane.piLead?.detachedAt || lane.runtime?.state === "stopped" || lane.runtime?.hostInstanceId !== failure.attachmentInstance || lane.runtime?.generation !== (failure.metadata as any)?.piGeneration || !isDeepStrictEqual(lane.pi, (failure.metadata as any)?.piTarget)) continue;
+      const detail = JSON.parse(failure.text), text = `Pi task failed (${detail.category}). ${detail.guidance} The task was not automatically retried.`;
+      if (lane.role !== "lead") {
+        const lead = await ctx.registry.read("lead");
+        if (!lead || statusOf(lead) === "closed" || lead.runtime?.state === "stopped" || lead.piLead?.detachedAt) continue;
+        putPiMail(ctx, lead, { id: `notice:${failure.id}`, target: "lead", text: `Lane ${lane.key}: ${text}`, thread: lane.thread, state: "queued", at: failure.at });
+      } else {
+        const threads = [...new Set(ctx.inbox.list().filter(row => row.target === "lead" && row.state === "sent" && row.turnId === failure.turnId && row.attachmentInstance === failure.attachmentInstance &&
+          (row.metadata as any)?.piGeneration === lane.runtime!.generation && isDeepStrictEqual((row.metadata as any)?.piTarget, lane.pi) && !lane.piLead?.excludedInboxIds?.includes(row.id) && row.ownerUser &&
+          ctx.cfg.common.ingress.some(source => source.id === row.source && source.owners.includes(row.ownerUser!))).map(row => row.thread).filter((thread): thread is string => Boolean(thread && thread !== "none")))];
+        if (!threads.length || !ctx.cfg.common.hooks.threadReply) continue;
+        for (const thread of threads) await postHook(ctx.outbox, ctx.run, `notice:${failure.id}:${thread}`, ctx.cfg.common.hooks.threadReply, { key: lane.key, thread, text });
+      }
+      box.mark(failure.id, { state: "sent" });
+      } catch { failed.push(failure.id); }
+    }
+    if (failed.length) throw new Error("Pi failure notifications incomplete");
+  }
+
   tick() {
     return this.queue.run("state", async () => {
-      const ctx = this.ctx;
-      const open = await ctx.registry.open();
+      const ctx = this.ctx, errors: string[] = [];
+      const phase = async (name: string, work: () => Promise<unknown>) => { try { await work(); } catch { errors.push(name); } };
+      let open = await ctx.registry.open();
       for (const lane of open) {
-        try { await this.pollControls(lane); } catch { /* disconnected machines can reconnect without replacing a session */ }
+        // Disconnected hosts retain their sessions and pending controls.
+        await phase(`controls:${lane.key}`, () => this.pollControls(lane));
       }
-      for (const row of ctx.inbox.list()) {
-        if (row.state !== "queued" || !row.attachmentInstance) continue;
-        try { await ctx.input(row.target, row.text, row.id); } catch { /* mailbox and identity determine retry eligibility */ }
-      }
+      open = await ctx.registry.open();
+      for (const lane of open) await phase(`failures:${lane.key}`, () => this.observeFailures(lane));
+      await phase("failure-notices", () => this.notifyFailures());
       if (Date.now() >= this.nextWatch && open.length) {
         this.nextWatch = Date.now() + 30_000;
-        await watchTick(ctx.flow(open[0]!), ctx.flow);
+        await phase("done", () => watchTick(ctx.flow(open[0]!), ctx.flow));
       }
+      if (Date.now() >= this.nextObservation && open.length) {
+        this.nextObservation = Date.now() + 60_000;
+        for (const lane of open) {
+          if (!lane.pi || lane.runtime?.state === "stopped" || lane.piLead?.detachedAt) continue;
+          let deps: ReturnType<PiContext["flow"]>;
+          try { deps = ctx.flow(lane); } catch { errors.push(`flow:${lane.key}`); continue; }
+          const scoped = { ...deps, runtime: { ...deps.runtime, inspect: () => inspectPiTarget(ctx,lane) }, registry: new Proxy(ctx.registry, { get(target, property) { if (property === "open") return async () => [lane]; const value = Reflect.get(target, property); return typeof value === "function" ? value.bind(target) : value; } }) };
+          await phase(`freshness:${lane.key}`, async () => { await inspectPiTarget(ctx,lane); return freshnessTick(scoped, homedir()); });
+          await phase(`supervision:${lane.key}`, () => supervisionTick(scoped, mail => {
+            const lead = open.find(row => row.key === "lead" && row.role === "lead" && row.runtime?.state !== "stopped" && !row.piLead?.detachedAt);
+            if (!lead) throw new Error("Current Pi lead unavailable for observation");
+            return putPiMail(ctx,lead,mail);
+          }));
+        }
+      }
+      for (const row of ctx.inbox.list()) {
+        if (row.state !== "queued" || !row.attachmentInstance || row.target === "owner-control") continue;
+        await phase(`input:${row.id}`, () => deliverPiMail(ctx, row.id));
+      }
+      if (errors.length) throw new Error(`Pi monitor incomplete: ${errors.join(", ")}`);
     });
   }
 }

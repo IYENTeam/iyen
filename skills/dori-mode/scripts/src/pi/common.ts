@@ -8,7 +8,7 @@ import { RequestWorklog } from "../worklog.ts";
 import { WorkTimers } from "../work.ts";
 import { recordReport } from "../reports.ts";
 import { statusOf, type Lane } from "../registry.ts";
-import { DeliveryDeferred, postHook, type Mail } from "../mailbox.ts";
+import { DeliveryDeferred, Mailbox, postHook, type Mail } from "../mailbox.ts";
 import { realClock, type Runner } from "../run.ts";
 import { alertReasons, type HostSample } from "../host-guard.ts";
 import { canLaunch } from "../routing.ts";
@@ -18,6 +18,8 @@ import { SerialQueue } from "../journal.ts";
 import { callPi, machineRun } from "./transport.ts";
 import type { PiCaller, PiContext, PiTarget } from "./types.ts";
 
+const failureBoxes = new WeakMap<PiContext, Mailbox>();
+export const piFailures = (ctx: PiContext): Mailbox => { let box = failureBoxes.get(ctx); if (!box) { box = new Mailbox(ctx.cfg.common.stateDir, "pi-failures"); failureBoxes.set(ctx, box); } return box; };
 const queues = new WeakMap<PiContext, SerialQueue>();
 const queue = (ctx: PiContext) => { let q = queues.get(ctx); if (!q) { q = new SerialQueue(); queues.set(ctx, q); } return q; };
 const exact = isDeepStrictEqual;
@@ -118,7 +120,7 @@ export const piHealth = async (ctx: PiContext) => {
     ingress, ...(error ? { error } : {}) };
 };
 // Host resource checks never enumerate or inspect unrelated terminals.
-const hostSample = async (ctx: PiContext, on?: string): Promise<HostSample> => {
+export const hostSample = async (ctx: PiContext, on?: string): Promise<HostSample> => {
   const run: Runner = on ? (argv, opts) => machineRun(ctx.cfg, on, argv, opts) : ctx.run;
   const num = (value: string | undefined, fallback: number) => value !== undefined && Number.isFinite(Number(value)) ? Number(value) : fallback;
   const load = await run(["sysctl", "-n", "vm.loadavg"]), linux = load.code ? await run(["cat", "/proc/loadavg"]) : null;
@@ -198,7 +200,7 @@ export const handleCommon = async (ctx: PiContext, action: string, args: any, ca
     await postHook(ctx.outbox, ctx.run, text(args.operationId, "operationId"), cfg.hooks.threadReply, { key: key ?? "lead", thread: text(args.thread, "thread"), text: text(args.text, "text") });
     return { sent: true };
   }
-  if (action === "mail-list") return { inbox: ctx.inbox.list(), outbox: ctx.outbox.list(), operations: ctx.operations.list() };
+  if (action === "mail-list") return { inbox: ctx.inbox.list(), outbox: ctx.outbox.list(), operations: ctx.operations.list(), failures: piFailures(ctx).list() };
   if (action === "mail-resolve") {
     if (caller.role !== "admin" || !["sent", "queued"].includes(args.state)) throw new Error("Operator reconciliation required");
     text(args.evidence, "Explicit reconciliation evidence");
