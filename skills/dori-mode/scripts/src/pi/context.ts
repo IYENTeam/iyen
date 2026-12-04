@@ -31,9 +31,9 @@ export function createPiContext(cfg: PiConfig): PiContext {
   const dir = cfg.common.stateDir, registry = new Registry(dir);
   registry.enableJournal(dir);
   const inbox = new Mailbox(dir, "inbox"), outbox = new Mailbox(dir, "outbox"), operations = new Mailbox(dir, "operations");
-  async function bound(key: string) {
+  async function bound(key: string, action?: "stop") {
     const lane = await registry.read(key);
-    if (!lane?.pi || lane.runtime?.kind !== "pi" || lane.piLead?.detachedAt || lane.cleanupFence || lane.runtime.state === "stopped" || lane.retirement || lane.pi.sessionId !== lane.runtime.threadId || statusOf(lane) === "closed") {
+    if (!lane?.pi || lane.runtime?.kind !== "pi" || lane.piLead?.detachedAt || (lane.cleanupFence && action !== "stop") || lane.runtime.state === "stopped" || lane.retirement || lane.pi.sessionId !== lane.runtime.threadId || statusOf(lane) === "closed") {
       throw new DeliveryDeferred(`No open Pi session for ${key}`);
     }
     return { lane, target: lane.pi, epoch: lane.runtime.hostInstanceId, generation: lane.runtime.generation };
@@ -100,7 +100,7 @@ export function createPiContext(cfg: PiConfig): PiContext {
         stop: async key => {
           const saved = await registry.read(key);
           if (saved?.role !== "lead" && saved?.runtime?.state === "stopped" && saved.pi?.instance === saved.runtime.hostInstanceId && !saved.hcTerminal) return;
-          const { lane: current, target, epoch } = await bound(key);
+          const { lane: current, target, epoch } = await bound(key, "stop");
           if (current.role === "lead") throw new Error("Use the Pi lead lifecycle for the lead");
           if (current.runtime?.state === "stopped") return;
           await stopPi(target);

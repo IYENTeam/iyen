@@ -244,6 +244,22 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
     expect(nativeStatus).toContain(prepared.sessionId);
     const nativeReceipt = await borrower.cli("input","lead","--operation-id","native-attached-input","--text-file",payload);
     expect(nativeReceipt.turnId).toStartWith("pi-entry:" + prepared.sessionId + ":");
+    // Keep a real upstream TUI turn streaming while the service queues a worker report.
+    await hc(["send", prepared.address, "IYEN_LIVE_HOLD_STREAM"]);
+    await eventually(async () => readFileSync(join(localProfile, "stream-started"), "utf8"), () => true);
+    const reportId = "report:lead:live-busy-report";
+    try {
+      await borrower.cli("report", "lead", "--kind", "milestone", "--event-id", "live-busy-report", "--text-file", payload);
+      const batch = await eventually(async () => {
+        const state = JSON.parse(readFileSync(join(prepared.target.controlDir, "native-state.json"), "utf8"));
+        return Object.entries(state.operations).find(([id]) => id.startsWith("report-batch:"))?.[1] as { claimed?: boolean };
+      }, op => op?.claimed === true, 15_000);
+      expect(batch.claimed).toBe(true);
+    } finally { writeFileSync(join(localProfile, "release-stream"), ""); }
+    const delivered = await eventually(async () => (await borrower.cli("mail", "list")).inbox.find((r: any) => r.id === reportId), r => r?.state === "sent");
+    const entry = readFileSync(prepared.target.sessionFile, "utf8").trim().split("\n").map(line => JSON.parse(line))
+      .find(row => row.type === "message" && delivered.turnId === `pi-entry:${prepared.sessionId}:${row.id}`);
+    expect(JSON.stringify(entry?.message)).toContain(reportId);
     await borrower.cli("lead-detach","--instance",nativeLead.runtime.hostInstanceId,"--generation",String(nativeLead.runtime.generation));
     // Direct host inspect proves both borrowed upstream processes survived.
     for (const target of [lead.pi, next.pi]) {
