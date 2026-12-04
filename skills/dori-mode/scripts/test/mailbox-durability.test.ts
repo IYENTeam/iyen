@@ -44,3 +44,24 @@ test("failure to persist sending state prevents the delivery side effect", async
     expect(submitted).toBe(1); expect(new Mailbox(state.dir, "inbox").get("input")?.state).toBe("sent");
   } finally { state.done(); }
 });
+
+test("batch receipt fanout is all-or-nothing when durable replacement fails", () => {
+  const state = withState();
+  try {
+    const box = new Mailbox(state.dir, "inbox"), path = join(state.dir, "inbox.json");
+    for (const id of ["a", "b"]) box.put({ id, target: "lead", text: id, state: "unknown", at: "now" });
+    const changes = ["a", "b"].map(id => ({ id, patch: { state: "sent" as const, turnId: "shared-native-entry" } }));
+    const rename = fs.renameSync;
+    const failure = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to) === path) throw new Error("injected batch replacement failure");
+      return rename(from, to);
+    });
+    try { expect(() => box.markMany(changes)).toThrow("injected"); } finally { failure.mockRestore(); }
+    expect(box.list().map(row => row.state)).toEqual(["unknown", "unknown"]);
+    expect(new Mailbox(state.dir, "inbox").list().map(row => row.state)).toEqual(["unknown", "unknown"]);
+    box.markMany(changes);
+    expect(new Mailbox(state.dir, "inbox").list().map(row => [row.state, row.turnId])).toEqual([
+      ["sent", "shared-native-entry"], ["sent", "shared-native-entry"],
+    ]);
+  } finally { state.done(); }
+});

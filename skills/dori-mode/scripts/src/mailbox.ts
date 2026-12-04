@@ -40,17 +40,26 @@ export class Mailbox {
     atomicJson(this.path, next); this.rows = next; return mail;
   }
   mark(id: string, patch: Partial<Mail>): Mail {
-    if (!this.rows[id]) throw new Error("Unknown mail");
-    if (this.rows[id]!.state === "abandoned") throw new Error("Abandoned mail is immutable; never replay");
-    const intent = this.rows[id]!.abandonment;
-    if (intent && (!patch.abandonment || patch.abandonment.operationId !== intent.operationId || patch.abandonment.evidence !== intent.evidence ||
-      !((patch.state === "sent" && patch.abandonment.outcome === "received") || (patch.state === "abandoned" && patch.abandonment.outcome === "abandoned")))) {
-      throw new Error("Mail abandonment intent fences mutation; never replay");
+    return this.markMany([{ id, patch }])[0]!;
+  }
+  /** Publish related delivery assignments/receipts in one durable replacement. */
+  markMany(changes: { id: string; patch: Partial<Mail> }[]): Mail[] {
+    if (!changes.length) return [];
+    const next = { ...this.rows }, saved: Mail[] = [];
+    for (const { id, patch } of changes) {
+      if (!this.rows[id]) throw new Error("Unknown mail");
+      if (this.rows[id]!.state === "abandoned") throw new Error("Abandoned mail is immutable; never replay");
+      const intent = this.rows[id]!.abandonment;
+      if (intent && (!patch.abandonment || patch.abandonment.operationId !== intent.operationId || patch.abandonment.evidence !== intent.evidence ||
+        !((patch.state === "sent" && patch.abandonment.outcome === "received") || (patch.state === "abandoned" && patch.abandonment.outcome === "abandoned")))) {
+        throw new Error("Mail abandonment intent fences mutation; never replay");
+      }
+      const row = { ...this.rows[id]!, ...patch, id };
+      next[id] = row; saved.push(row);
     }
-    const row = { ...this.rows[id]!, ...patch, id }, next = { ...this.rows, [id]: row };
     // A failed write must not make a retry believe an assignment or receipt was
     // persisted. Publish the in-memory state only after durable replacement.
-    atomicJson(this.path, next); this.rows = next; return row;
+    atomicJson(this.path, next); this.rows = next; return saved;
   }
   async deliver(id: string, action: (row: Mail) => Promise<{ turnId?: string }>): Promise<Mail> {
     return this.queue.run(id, async () => {

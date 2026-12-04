@@ -3,7 +3,7 @@
 // PI_LIVE_BINARY is captured into generated wrappers by pi-live.test.ts.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, appendFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -30,6 +30,13 @@ const server = createServer(async (req, res) => {
       choices: [{ index: 0, delta, finish_reason }],
     }) + '\n\n');
     chunk({ role: 'assistant', content: 'PI_LIVE_OK' });
+    if (profileOnly && JSON.stringify(body.messages.at(-1)?.content ?? '').includes('IYEN_LIVE_HOLD_STREAM')) {
+      writeFileSync(join(agentDir, 'stream-started'), '');
+      const deadline = Date.now() + 25_000;
+      while (!existsSync(join(agentDir, 'release-stream')) && Date.now() < deadline && !res.destroyed) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
     chunk({}, 'stop');
     res.end('data: [DONE]\n\n');
   } catch (error) { res.writeHead(400).end(String(error)); }

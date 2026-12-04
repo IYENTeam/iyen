@@ -16,6 +16,7 @@ import { canLaunch } from "../routing.ts";
 import { freshnessTick } from "../freshness.ts";
 import { watchTick } from "../done-flow.ts";
 import { SerialQueue } from "../journal.ts";
+import { reconcilePiReport } from "./report-delivery.ts";
 import { callPi, machineRun } from "./transport.ts";
 import type { PiCaller, PiContext, PiTarget } from "./types.ts";
 
@@ -73,6 +74,11 @@ const reconcile = async (ctx: PiContext, row: Mail, target: PiTarget) => {
   const lane = await currentTarget(ctx, target), epoch = { instance: lane.runtime!.hostInstanceId, generation: lane.runtime!.generation };
   assertMailEpoch(row, target, lane);
   if (row.state === "sent") return receipt(row);
+  if ((row.metadata as any)?.piReportBatch) {
+    await reconcilePiReport(ctx, row);
+    const latest = ctx.inbox.get(row.id)!;
+    return latest.state === "sent" ? receipt(latest) : { operationId: row.id, state: latest.state, received: false };
+  }
   if (row.state === "abandoned" || row.abandonment) throw new Error("Abandoned input cannot be reconciled or replayed");
   await inspectPiTarget(ctx, await laneFor(ctx, target.key));
   const op = await callPi(target, "operation", { operationId: row.id, text: row.text });
@@ -90,7 +96,7 @@ export const deliverPiMail = async (ctx: PiContext, id: string): Promise<any> =>
   const lane = await laneFor(ctx, row.target), target = piTarget(lane), epoch = { instance: lane.runtime!.hostInstanceId, generation: lane.runtime!.generation };
   assertMailEpoch(row, target, lane);
   if (row.state === "sent") return receipt(row);
-  if (row.state === "unknown" || row.state === "sending") return reconcile(ctx, row, target);
+  if ((row.metadata as any)?.piReportBatch || row.state === "unknown" || row.state === "sending") return reconcile(ctx, row, target);
   if (row.state === "abandoned" || row.abandonment) throw new Error("Abandoned input cannot be replayed");
   const snap = await inspectPiTarget(ctx, lane);
   const steer = row.ownerUser && row.source && lane.role === "lead" && snap.steerReady && ctx.cfg.common.ingress.some(i => i.id === row!.source && i.owners.includes(row!.ownerUser!));
