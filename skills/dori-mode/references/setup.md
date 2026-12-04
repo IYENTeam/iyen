@@ -36,7 +36,7 @@ A minimal shape (replace all absolute paths and model IDs for your installation)
       "lane": {"model": "MODEL", "effort": "medium"}
     }
   },
-  "local": {"binary": "pi", "node": "node", "root": "/absolute/private/pi-hosts"},
+  "local": {"binary": "/absolute/upstream/node_modules/.bin/pi", "node": "/absolute/bin/node", "root": "/absolute/private/pi-hosts"},
   "machines": {
     "worker": {"binary": "/absolute/bin/pi", "node": "/absolute/bin/node", "root": "/absolute/private/pi-hosts"}
   }

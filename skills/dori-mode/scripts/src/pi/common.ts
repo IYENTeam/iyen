@@ -149,6 +149,8 @@ const respond = async (ctx: PiContext, args: any, caller: PiCaller) => queue(ctx
   const selected = (await approvals(ctx)).find(row => row.id === args.id);
   if (!selected && !prior) throw new Error("Expired approval");
   const key = selected?.key ?? prior!.target, lane = await laneFor(ctx, key), target = piTarget(lane), epoch = { instance: lane.runtime!.hostInstanceId, generation: lane.runtime!.generation };
+  if (args.expectedTarget && !exact(args.expectedTarget,target) || args.expectedEpoch && !exact(args.expectedEpoch,epoch) ||
+      selected && args.expectedRequest && !exact(args.expectedRequest,selected.request)) throw new Error("Native dialog or attachment changed");
   if (selected && selected.instance !== target.instance) throw new Error("Approval epoch changed");
   let source: Mail | undefined;
   if (caller.role === "lead") {
@@ -169,8 +171,8 @@ const respond = async (ctx: PiContext, args: any, caller: PiCaller) => queue(ctx
   const current = await currentTarget(ctx, target, epoch); await inspectPiTarget(ctx, current);
   ctx.operations.mark(operation.id, { state: "sending" });
   try {
-    const result = await callPi(target, "approval", { id: selected.requestId, response: args.response });
-    await currentTarget(ctx, target);
+    const result = await callPi(target, "approval", { id: selected.requestId, response: args.response, ...(args.expectedRequest ? { expectedRequest: args.expectedRequest } : {}) });
+    await currentTarget(ctx, target, epoch);
     ctx.operations.mark(operation.id, { state: "sent", metadata: { result } }); return { responded: true, result };
   } catch (error) { ctx.operations.mark(operation.id, { state: "unknown" }); throw error; }
 });

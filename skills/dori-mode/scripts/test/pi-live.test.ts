@@ -149,6 +149,7 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
         local: { node, binary: binary(), root: join(root, "hosts"), agentDir: localProfile },
         machines: { oracle: { node: "/usr/bin/node", binary: oracleBinary, root: `${remoteRoot}/hosts`, agentDir: remoteProfile } },
         ingress: [], hooks: {}, closeAfterMin: 10000,
+        guard: { memFreeMinPct: 0, diskFreeMinGb: 0, panesMax: 12 },
       }));
       const env = environment({ IYEN_PI_CONFIG: configPath });
       const child = Bun.spawn([process.execPath, cliPath, "serve"], { cwd: scripts, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
@@ -181,6 +182,13 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
       expect(lane.runtime).toMatchObject({ kind: "pi", model, effort });
       expect(lane.pi.address).toBeString();
       if (on) expect(lane.pi.address).toStartWith("oracle/");
+      const bridge = join(lane.pi.controlDir, "bin", "iyen");
+      const placement = on ? ["--on", on] : [];
+      const recorded = JSON.parse(await hc(["exec", ...placement, "--", bridge, "checkpoint", "record", key,
+        "--stage", "live", "--evidence", "scoped bridge", "--next-action", "verify", "--event-id", key]));
+      expect(recorded).toBeTruthy();
+      const checkpoints = await owner.cli("checkpoint", "list", key);
+      expect(JSON.stringify(checkpoints)).toContain("scoped bridge");
       const operationId = `live-${key}`;
       const send = () => owner.cli("input", key, "--text-file", payload, "--operation-id", operationId);
       await eventually(send, value => Boolean(value.turnId));

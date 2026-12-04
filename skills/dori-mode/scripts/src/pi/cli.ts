@@ -209,6 +209,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
   }
   output(result);
   if (result?.code) return Number(result.code);
+  if (command === "launch" && result?.queued && result.retryable) return 4;
   if (result?.startup && !result.startup.startsWith("STARTUP_OK")) return 3;
   if (command === "can-launch" && !result.ok) return 4;
   if (command === "close" && !result.closed) return 2;

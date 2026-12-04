@@ -22,7 +22,7 @@ const bounded = (value: unknown, max: number) => typeof value === "string" && va
 export const acceptPiIngress = async (ctx: PiContext, source: IngressSource, event: any, dispatch: ControlDispatch = (action, args) => controlDispatch(ctx,action,args)): Promise<any> => {
   const sourceId = typeof source === "string" ? source : source.id;
   const configured = ctx.cfg.common.ingress.find(row => row.id === sourceId);
-  if (!configured || !event || !bounded(event.id, 512) || !bounded(event.thread, 1024) || !bounded(event.user, 512) || typeof event.text !== "string" || !event.text.trim() || event.text.length > 1024 * 1024) throw new Error("Untrusted or incomplete inbound event");
+  if (!configured || !event || !bounded(event.id, 512) || !bounded(event.thread, 1024) || !bounded(event.user, 512) || typeof event.text !== "string" || event.text.length > 1024 * 1024) throw new Error("Untrusted or incomplete inbound event");
   const owner = configured.owners.includes(event.user) && event.authority !== "guest";
   const guest = configured.allowGuestConversations === true && event.authority === "guest";
   if (!owner && !guest) throw new Error("Inbound sender is not eligible");
@@ -94,7 +94,7 @@ export const startPiIngress = (ctx: PiContext, accept: (source: IngressConfig,ev
   for (const source of ctx.cfg.common.ingress) {
     health(ctx, source.id, { process: "starting" });
     readers.push((async () => {
-      for (let attempt = 0; !stopping && attempt < 5; attempt++) {
+      for (let attempt = 0; !stopping; attempt++) {
         let child: ReturnType<typeof Bun.spawn> | undefined;
         try {
           child = Bun.spawn(source.command, { stdin: "pipe", stdout: "pipe", stderr: "ignore" }); children.add(child);
@@ -129,7 +129,7 @@ export const startPiIngress = (ctx: PiContext, accept: (source: IngressConfig,ev
           }
           health(ctx, source.id, { process: stopping ? "stopped" : "failed" });
         }
-        if (!stopping) await pause(1000 * 2 ** attempt);
+        if (!stopping) await pause(Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5)));
       }
     })());
   }

@@ -8,7 +8,7 @@
       "lane": { "model": "MODEL", "effort": "medium" }
     }
   },
-  "local": { "binary": "pi", "node": "node", "root": "/absolute/private/pi-hosts" },
+  "local": { "binary": "/absolute/upstream/node_modules/.bin/pi", "node": "/absolute/bin/node", "root": "/absolute/private/pi-hosts" },
   "machines": {},
   "ingress": [],
   "hooks": {}

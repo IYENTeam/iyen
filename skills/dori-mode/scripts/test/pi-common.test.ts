@@ -39,6 +39,7 @@ if(scenario==="epochs"){
 }
 if(scenario==="ingress"){
  await acceptPiIngress(ctx,"slack",event("m1"));await acceptPiIngress(ctx,"slack",event("m1"));assert.equal(sends,1);const row=ctx.inbox.list()[0];assert.equal(row.ownerUser,"owner");assert.equal(row.attachmentInstance,"attachment-lead");assert.equal(row.metadata.ingressAuthorization.authority,"owner");
+ await acceptPiIngress(ctx,"slack",{...event("attachment-only"),text:""});assert.equal(ctx.inbox.list().find(r=>r.sourceMessageId==="attachment-only").state,"sent");
  await acceptPiIngress(ctx,"slack",event("guest","stranger","guest"));const guest=ctx.inbox.list().find(r=>r.sourceMessageId==="guest");assert.equal(guest.ownerUser,undefined);assert.match(guest.text,/owner authority: false/);
  await assert.rejects(acceptPiIngress(ctx,{id:"slack",owners:["intruder"]},event("x","intruder")),/not eligible/);await assert.rejects(acceptPiIngress(ctx,"slack",{...event("m1"),authority:"guest"}),/different authorization/);await assert.rejects(acceptPiIngress(ctx,"slack",{...event("ctrl","stranger","guest"),control:{action:"pause"}}),/lead mediation/);
  await registry.update("lead",l=>({...l,dispatchBlocked:true}));await acceptPiIngress(ctx,"slack",event("held"));assert.equal(ctx.inbox.list().find(r=>r.sourceMessageId==="held").state,"queued");await registry.update("lead",l=>({...l,runtime:{...l.runtime,hostInstanceId:"new",generation:2}}));await assert.rejects(acceptPiIngress(ctx,"slack",event("held")),/another Pi epoch/);
