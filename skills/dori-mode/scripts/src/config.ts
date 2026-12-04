@@ -7,7 +7,7 @@ export type Hooks = { readonly threadReply?: ArgvTemplate; readonly threadDone?:
 export type GuardThresholds = { readonly loadAlert: number; readonly loadOk: number; readonly memFreeMinPct: number; readonly diskFreeMinGb: number; readonly panesMax: number };
 export type RoleConfig = { model: string | null; effort: string | null };
 export type RuntimeConfig = {
-  kind: "codex" | "omp"; binary: string; externalBinary?: string; requiredVersion: string; startupTimeoutMs: number; rpcTimeoutMs: number;
+  kind: "codex" | "omp" | "pi"; binary: string; externalBinary?: string; requiredVersion: string; startupTimeoutMs: number; rpcTimeoutMs: number;
   settingsHome?: string;
   omp?: { registryDir: string; extensionPath: string; provider: string; approvalMode: "always-ask" | "always-ask-cached" | "yolo" };
   heartbeatIntervalMs: number; heartbeatTimeoutMs: number;
@@ -46,7 +46,7 @@ export const parseConfig = (raw: Record<string, any>, home = homedir()): DoriCon
   const cfg: DoriConfig = { ...base, ...raw, runtime: { ...base.runtime, ...raw.runtime, roles: {
     lead: { ...base.runtime.roles.lead, ...raw.runtime?.roles?.lead }, lane: { ...base.runtime.roles.lane, ...raw.runtime?.roles?.lane },
   } }, guard: { ...base.guard, ...raw.guard }, hooks: { ...base.hooks, ...raw.hooks } };
-  if (!["codex", "omp"].includes(cfg.runtime.kind) || !cfg.runtime.binary || !/^\d+\.\d+\.\d+$/.test(cfg.runtime.requiredVersion)) throw new Error("A pinned runtime is required");
+  if (!["codex", "omp", "pi"].includes(cfg.runtime.kind) || !cfg.runtime.binary || !/^\d+\.\d+\.\d+$/.test(cfg.runtime.requiredVersion)) throw new Error("A pinned runtime is required");
   if (cfg.runtime.kind === "omp") {
     const omp = cfg.runtime.omp;
     if (typeof raw.runtime?.binary !== "string" || !raw.runtime.binary.startsWith("/") || !raw.runtime?.requiredVersion) throw new Error("OMP requires an explicitly pinned binary and version");
@@ -64,7 +64,7 @@ export const parseConfig = (raw: Record<string, any>, home = homedir()): DoriCon
   if (cfg.runtime.heartbeatTimeoutMs <= cfg.runtime.heartbeatIntervalMs) throw new Error("heartbeat timeout must exceed interval");
   for (const role of Object.values(cfg.runtime.roles)) {
     if (role.model !== null && (typeof role.model !== "string" || !role.model || (cfg.runtime.kind === "codex" && role.model.includes("/")))) throw new Error("Use a Codex model ID, not a provider/model route");
-    if (role.effort !== null && !(cfg.runtime.kind === "omp" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"] : ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).includes(role.effort)) throw new Error("Invalid reasoning effort");
+    if (role.effort !== null && !(cfg.runtime.kind !== "codex" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"] : ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).includes(role.effort)) throw new Error("Invalid reasoning effort");
   }
   for (const n of [cfg.nudgeAfterMin, cfg.postAfterMin, cfg.closeAfterMin, cfg.heavySlots, cfg.heavyMaxLoad]) if (!Number.isFinite(n) || n <= 0) throw new Error("Intervals and limits must be positive");
   if (!Number.isFinite(cfg.workThresholdSec) || cfg.workThresholdSec <= 0) throw new TypeError("workThresholdSec must be a positive number");

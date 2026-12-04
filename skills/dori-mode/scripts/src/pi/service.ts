@@ -1,0 +1,144 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { acquireFileFence } from "../binding-fence.ts";
+import { watchTick } from "../done-flow.ts";
+import { readJson } from "../ipc.ts";
+import { atomicJson, SerialQueue } from "../journal.ts";
+import { statusOf, type Lane } from "../registry.ts";
+import { piSocket } from "./client.ts";
+import { handleCommon } from "./common.ts";
+import { createPiContext } from "./context.ts";
+import { startPiIngress } from "./ingress.ts";
+import { handleLanes } from "./lanes.ts";
+import { handleLead, restoreLead } from "./lead.ts";
+import { callPi } from "./transport.ts";
+import type { PiCaller, PiConfig, PiContext } from "./types.ts";
+
+const laneActions = new Set(["launch","adopt","pause","resume","close","claim-done","object-done","retire","recover","reopen"]);
+const laneControls = new Set(["report","status","claim-done","checkpoint-record","checkpoint-list","lesson-add","lesson-list"]);
+const leadControls = new Set([
+  ...laneActions,"input","input-status","status","health","can-launch","report","reply","approval-list","approval-respond",
+  "mail-list","mail-resolve","work-start","work-stop","work-similar","worklog-record","worklog-update","worklog-list",
+  "worklog-show","worklog-render","checkpoint-record","checkpoint-list","lesson-add","lesson-list","lead-detach",
+  "lead-restart","lead-restart-status","sync","watch","freshness","dead-panes","guard",
+]);
+
+export class PiService {
+  private readonly queue = new SerialQueue();
+  private nextWatch = 0;
+  constructor(readonly ctx: PiContext) {}
+
+  handle(action: string, args: Record<string, any>, caller: PiCaller = { role: "admin" }) {
+    return this.queue.run("state", () => this.dispatch(action, args, caller));
+  }
+
+  private async dispatch(action: string, args: Record<string, any>, caller: PiCaller) {
+    if (typeof action !== "string" || !args || typeof args !== "object" || Array.isArray(args)) throw new Error("Invalid Iyen request");
+    if (caller.role !== "admin") {
+      const lane = caller.key && await this.ctx.registry.read(caller.key);
+      if (!lane || !lane.pi || !lane.runtime || lane.runtime.hostInstanceId !== caller.instance || lane.runtime.state === "stopped" || statusOf(lane) === "closed" || lane.piLead?.detachedAt) throw new Error("Pi session capability expired");
+      if (caller.role === "lane") {
+        if (!laneControls.has(action) || (args.key ?? caller.key) !== caller.key || lane.role === "lead") throw new Error("Command is outside this lane");
+        args = { ...args, key: caller.key };
+      } else if (lane.key !== "lead" || !leadControls.has(action)) throw new Error("Command requires an operator");
+    }
+    if (action === "pi" || action.startsWith("lead-")) return handleLead(this.ctx, action, args, caller);
+    if (laneActions.has(action)) return handleLanes(this.ctx, action, args, caller);
+    return handleCommon(this.ctx, action, args, caller);
+  }
+
+  private async pollControls(lane: Lane) {
+    const target = lane.pi;
+    if (!target || !lane.runtime || lane.runtime.state === "stopped" || lane.piLead?.detachedAt) return;
+    const caller: PiCaller = { role: lane.role === "lead" ? "lead" : "lane", key: lane.key, instance: lane.runtime.hostInstanceId };
+    const requests = await callPi(target, "take-control");
+    if (!Array.isArray(requests)) throw new Error("Invalid Pi control queue");
+    for (const request of requests) {
+      if (!request || typeof request.id !== "string" || !request.id || request.id.length > 512) throw new Error("Invalid Pi request ID");
+      const id = createHash("sha256").update(JSON.stringify([target.instance, caller.instance, request.id])).digest("hex");
+      const path = join(this.ctx.cfg.common.stateDir,"pi-controls",id + ".json");
+      const signature = createHash("sha256").update(JSON.stringify([request.action,request.args])).digest("hex");
+      // A crash after a side effect leaves an unknown result. Never dispatch
+      // the same request twice when an ACK could have been lost.
+      let response: {result?: unknown; error?: string};
+      if (existsSync(path)) {
+        const saved = readJson<{signature:string;response?:typeof response}>(path);
+        response = saved.signature === signature ? (saved.response ?? {error:"Control outcome unknown; reconcile before retry"}) : {error:"Control ID reused with different arguments"};
+      } else {
+        atomicJson(path, {signature});
+        try { response = { result: await this.dispatch(request.action, request.args, caller) }; }
+        catch (error) { response = { error: error instanceof Error ? error.message : "Pi command failed" }; }
+        atomicJson(path, {signature,response});
+      }
+      await callPi(target, "finish-control", {id:request.id,...response});
+    }
+  }
+
+  tick() {
+    return this.queue.run("state", async () => {
+      const ctx = this.ctx;
+      const open = await ctx.registry.open();
+      for (const lane of open) {
+        try { await this.pollControls(lane); } catch { /* disconnected machines can reconnect without replacing a session */ }
+      }
+      for (const row of ctx.inbox.list()) {
+        if (row.state !== "queued" || !row.attachmentInstance) continue;
+        try { await ctx.input(row.target, row.text, row.id); } catch { /* mailbox and identity determine retry eligibility */ }
+      }
+      if (Date.now() >= this.nextWatch && open.length) {
+        this.nextWatch = Date.now() + 30_000;
+        await watchTick(ctx.flow(open[0]!), ctx.flow);
+      }
+    });
+  }
+}
+
+export async function servePi(cfg: PiConfig) {
+  const dir = cfg.common.stateDir;
+  mkdirSync(dir, { recursive:true, mode:0o700 }); chmodSync(dir,0o700);
+  const release = await acquireFileFence(join(dir,"pi-service.lock"), 1500);
+  try {
+    const control = join(dir,"pi-control.json");
+    if (!existsSync(control)) atomicJson(control,{token:crypto.randomUUID()});
+    const expected = Buffer.from("Bearer " + readJson<{token:string}>(control).token);
+    const socket = piSocket(dir);
+    const service = new PiService(createPiContext(cfg));
+    await restoreLead(service.ctx);
+    if (existsSync(socket)) unlinkSync(socket);
+    const server = Bun.serve({
+      unix:socket, maxRequestBodySize:1024*1024,
+      async fetch(req) {
+        const auth = Buffer.from(req.headers.get("authorization") ?? "");
+        if (auth.length !== expected.length || !timingSafeEqual(auth,expected)) return new Response(null,{status:403});
+        if (req.method !== "POST" || new URL(req.url).pathname !== "/rpc") return new Response(null,{status:404});
+        try {
+          const {action,args} = await req.json() as { action: string; args: Record<string, unknown> };
+          server.timeout(req, 0);
+          return Response.json({result:await service.handle(action,args)});
+        } catch (error) { return Response.json({error:error instanceof Error ? error.message : "Iyen request failed"},{status:409}); }
+      },
+    });
+    let active: Promise<unknown> | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let stopIngress: (()=>unknown) | undefined;
+    try {
+      chmodSync(socket,0o600);
+      stopIngress = await startPiIngress(service.ctx);
+      timer = setInterval(() => {
+        active ??= service.tick().catch(error => console.error("Iyen monitor:",error.message)).finally(() => { active = undefined; });
+      },1000);
+      console.log("IYEN_PI_SERVICE_READY");
+      await new Promise<void>(resolve => {
+        const stop = () => { process.off("SIGTERM",stop); process.off("SIGINT",stop); resolve(); };
+        process.once("SIGTERM",stop); process.once("SIGINT",stop);
+      });
+    } finally {
+      clearInterval(timer);
+      await stopIngress?.();
+      await server.stop();
+      await active;
+      if (existsSync(socket)) unlinkSync(socket);
+    }
+  } finally { await release(); }
+}

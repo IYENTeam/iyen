@@ -13,7 +13,7 @@ export type Signal =
   | { readonly kind: "file"; readonly path: string; readonly sha256?: string; readonly json?: { readonly path: readonly (string | number)[]; readonly value: unknown } }
   | { readonly kind: "url"; readonly url: string; readonly status: number; readonly body?: RegExp };
 
-export type SignalIo = { readonly http?: Http; readonly cwd?: string; readonly home?: string };
+export type SignalIo = { readonly http?: Http; readonly cwd?: string; readonly home?: string; readonly checkFile?: (signal: Extract<Signal, {kind: "file"}>, cwd?: string) => Promise<Omit<Check, "signal">> };
 
 export const COMMAND_TIMEOUT_MS = 120_000;
 
@@ -199,6 +199,7 @@ export const checkSignal = async (signal: string, run: Runner, io: SignalIo = {}
       return { signal: s, ok: true, detail: sig.stdout ? `exit 0, stdout matches ${sig.stdout}` : "exit 0" };
     }
     case "file": {
+      if (io.checkFile) return { signal: s, ...await io.checkFile(sig, io.cwd) };
       const path = resolvePath(sig.path, io);
       const f = Bun.file(path);
       if (!(await f.exists())) return { signal: s, ok: false, detail: `missing: ${path}` };
