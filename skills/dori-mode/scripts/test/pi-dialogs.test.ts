@@ -74,6 +74,11 @@ if(scenario==="validation"){
  const legacy={id:"control",thread:"owner-thread",user:"owner",control:{action:"approval-respond",args:{id:row.token,response:{value:"simple"}}}};
  assert.equal((await acceptPiDialog(ctx,"slack",legacy)).status,"applied");
 }
+if(scenario==="text-command"){
+ const row=await publish();
+ const answer={id:"ans",thread:"owner-thread",user:"owner",text:"iyen answer "+row.token+" value simple"};
+ assert.equal((await acceptPiDialog(ctx,"slack",answer)).status,"applied");assert.equal(answers,1);
+}
 if(scenario==="authorization"){
  const row=await publish();
  for(const patch of [{user:"guest"},{authority:"guest"},{thread:"other-thread"}])await assert.rejects(accept(row,undefined,patch));
@@ -150,7 +155,7 @@ if(scenario==="mutated-retry"){
 }
 console.log("OK "+scenario);
 `;
-for (const scenario of ["roundtrip", "methods", "validation", "authorization", "dedup-notice", "notice-unknown", "lost-ack", "stale", "changed", "secret-expired", "unmapped", "epoch", "hold", "source-race", "epoch-race", "receipt", "source-epoch", "offline", "active-turn", "original-auth", "source-reuse", "mutated-retry", "contract-valid", "contract-source", "contract-turn"]) {
+for (const scenario of ["text-command","roundtrip", "methods", "validation", "authorization", "dedup-notice", "notice-unknown", "lost-ack", "stale", "changed", "secret-expired", "unmapped", "epoch", "hold", "source-race", "epoch-race", "receipt", "source-epoch", "offline", "active-turn", "original-auth", "source-reuse", "mutated-retry", "contract-valid", "contract-source", "contract-turn"]) {
   test(`Pi dialogs ${scenario}`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "pi-dialogs-"));
     try {

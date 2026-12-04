@@ -170,6 +170,7 @@ const respond = async (ctx: PiContext, args: any, caller: PiCaller) => queue(ctx
   if (!selected) throw new Error("Expired approval");
   await authority(ctx, caller, "approval-respond", key);
   const current = await currentTarget(ctx, target, epoch); await inspectPiTarget(ctx, current);
+  if (typeof args.beforeWrite === "function") await args.beforeWrite();
   ctx.operations.mark(operation.id, { state: "sending" });
   try {
     const result = await callPi(target, "approval", { id: selected.requestId, response: args.response, ...(args.expectedRequest ? { expectedRequest: args.expectedRequest } : {}) });

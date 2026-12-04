@@ -1,3 +1,4 @@
+import { acceptPiDialog } from "./dialogs.ts";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import type { IngressConfig } from "../config.ts";
@@ -20,6 +21,8 @@ const bounded = (value: unknown, max: number) => typeof value === "string" && va
 
 /** Only configured producer identities confer owner authority. Payload metadata cannot confer it. */
 export const acceptPiIngress = async (ctx: PiContext, source: IngressSource, event: any, dispatch: ControlDispatch = (action, args) => controlDispatch(ctx,action,args)): Promise<any> => {
+  const dialog = await acceptPiDialog(ctx, source, event);
+  if (dialog) return dialog;
   const sourceId = typeof source === "string" ? source : source.id;
   const configured = ctx.cfg.common.ingress.find(row => row.id === sourceId);
   if (!configured || !event || !bounded(event.id, 512) || !bounded(event.thread, 1024) || !bounded(event.user, 512) || typeof event.text !== "string" || event.text.length > 1024 * 1024) throw new Error("Untrusted or incomplete inbound event");

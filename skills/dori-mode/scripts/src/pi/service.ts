@@ -16,6 +16,7 @@ import { piSocket } from "./client.ts";
 import { deliverPiMail, handleCommon, inspectPiTarget, piFailures, piTarget, putPiMail } from "./common.ts";
 import { createPiContext } from "./context.ts";
 import { acceptPiIngress, startPiIngress } from "./ingress.ts";
+import { pollPiDialogs } from "./dialogs.ts";
 import { handlePiWatchdogNotification } from "./maintenance.ts";
 import { handleLanes } from "./lanes.ts";
 import { handleLead, restoreLead } from "./lead.ts";
@@ -163,6 +164,7 @@ export class PiService {
       }
       open = await ctx.registry.open();
       for (const lane of open) await phase(`failures:${lane.key}`, () => this.observeFailures(lane));
+      if (open.length && ctx.cfg.common.ingress.length && ctx.cfg.common.hooks.threadReply) await phase("dialogs", () => pollPiDialogs(ctx));
       await phase("failure-notices", () => this.notifyFailures());
       if (Date.now() >= this.nextWatch && open.length) {
         this.nextWatch = Date.now() + 30_000;

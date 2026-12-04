@@ -90,7 +90,7 @@ const render = (row: PiDialog) => {
   if (r.options) r.options.forEach((option, i) => lines.push(`${i + 1}. ${option}`));
   if (r.placeholder) lines.push(r.placeholder);
   if (r.prefill !== undefined) lines.push(`Current text: ${r.prefill}`);
-  lines.push(`Dialog token: ${row.token}`, "Reply using a structured interaction with this token and a native Pi response.");
+  lines.push(`Dialog token: ${row.token}`, r.method === "confirm" ? `Reply with iyen answer ${row.token} yes or iyen answer ${row.token} no.` : `Reply with iyen answer ${row.token} value followed by the exact answer.`, `To cancel, reply with iyen answer ${row.token} cancel.`);
   if (row.expiresAt !== undefined) lines.push(`Expires: ${new Date(row.expiresAt).toISOString()}`);
   return lines.join("\n");
 };
@@ -112,7 +112,7 @@ export const pollPiDialogs = (ctx: PiContext): Promise<PiDialog[]> => queue(ctx)
       for (const row of Object.values(state.dialogs)) if (row.key === lane.key && equal(row.target, target) && row.state === "open" &&
         snapshot.activeTurnId !== row.origin.turnId) row.state = "stale";
       save(ctx, state);
-      if (snapshot.held || !["running", "waiting_approval", "waiting_input"].includes(snapshot.state)) continue;
+      if (snapshot.capabilities?.approvalReply === false || snapshot.held || !["running", "waiting_approval", "waiting_input"].includes(snapshot.state)) continue;
       const items = await callPi<any[]>(target, "approvals");
       if (!Array.isArray(items) || items.some(i => !object(i) || !bounded(i.id, 512)) || new Set(items.map(i => i.id)).size !== items.length) continue;
       for (const row of Object.values(state.dialogs)) if (row.key === lane.key && equal(row.target, target) && row.state === "open" &&
@@ -170,7 +170,14 @@ const interaction = (event: any): { token: string; response: unknown } | null =>
   if (event.control?.action === "approval-respond") {
     const args = event.control.args;
     if (!object(args) || !bounded(args.id, 128) || Object.keys(args).some(k => !["id", "response"].includes(k))) throw new Error("Malformed Pi approval envelope");
+    if (!args.id.startsWith("iyen-pi-")) return null; // Existing authenticated lane control envelope.
     return { token: args.id, response: args.response };
+  }
+  const text = typeof event.text === "string" ? event.text.trim() : "";
+  const match = /^iyen answer (iyen-pi-[a-f0-9]{32}) (yes|no|cancel|value ([\s\S]+))$/.exec(text);
+  if (match) {
+    const response = match[2] === "cancel" ? { cancelled: true } : match[3] !== undefined ? { value: match[3] } : { confirmed: match[2] === "yes" };
+    return { token: match[1]!, response };
   }
   return null;
 };
