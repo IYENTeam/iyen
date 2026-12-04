@@ -9,7 +9,7 @@ import { statusOf, type Lane } from "../registry.ts";
 import { piSocket } from "./client.ts";
 import { handleCommon } from "./common.ts";
 import { createPiContext } from "./context.ts";
-import { startPiIngress } from "./ingress.ts";
+import { acceptPiIngress, startPiIngress } from "./ingress.ts";
 import { handleLanes } from "./lanes.ts";
 import { handleLead, restoreLead } from "./lead.ts";
 import { callPi } from "./transport.ts";
@@ -51,6 +51,10 @@ export class PiService {
     return this.queue.run("state", () => this.dispatch(action, args, caller));
   }
 
+  ingress(source: string, event: unknown) {
+    return this.queue.run("state", () => acceptPiIngress(this.ctx,source,event));
+  }
+
   private async dispatch(action: string, args: Record<string, any>, caller: PiCaller): Promise<any> {
     if (typeof action !== "string" || !args || typeof args !== "object" || Array.isArray(args)) throw new Error("Invalid Iyen request");
     if (caller.role !== "admin") {
@@ -62,6 +66,7 @@ export class PiService {
         args = { ...args, key: caller.key };
       } else if (lane.key !== "lead" || !leadControls.has(action)) throw new Error("Command requires an operator");
     }
+    if (action === "launch" && caller.role === "lead" && typeof args.briefText !== "string") throw new Error("Scoped Pi launch requires briefText from the requesting machine");
     if (action === "pi" || action.startsWith("lead-")) return handleLead(this.ctx, action, args, caller);
     if (laneActions.has(action)) return handleLanes(this.ctx, action, args, caller);
     return handleCommon(this.ctx, action, args, caller);
@@ -143,7 +148,7 @@ export async function servePi(cfg: PiConfig) {
     let stopIngress: (()=>unknown) | undefined;
     try {
       chmodSync(socket,0o600);
-      stopIngress = await startPiIngress(service.ctx);
+      stopIngress = await startPiIngress(service.ctx, (source,event) => service.ingress(source.id,event));
       timer = setInterval(() => {
         active ??= service.tick().catch(error => console.error("Iyen monitor:",error.message)).finally(() => { active = undefined; });
       },1000);

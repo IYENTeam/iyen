@@ -1,11 +1,16 @@
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync, realpathSync, mkdirSync, writeFileSync } from "node:fs";
 import { expandHome, parseConfig } from "../config.ts";
 import { run } from "../run.ts";
 import type { PiConfig, PiMachine } from "./types.ts";
 
 export const piConfigPath = () => process.env.IYEN_PI_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "iyen", "pi.json");
+
+function canonicalParent(path: string): string {
+  const dir = dirname(path);
+  return join(existsSync(dir) ? realpathSync(dir) : canonicalParent(dir), basename(path));
+}
 
 function machine(raw: Partial<PiMachine>, defaults?: PiMachine): PiMachine {
   const value = { ...defaults, ...raw };
@@ -35,6 +40,7 @@ export async function loadPiConfig(path = piConfigPath()): Promise<PiConfig> {
     machines[name] = machine(entry as PiMachine);
   }
   const local = machine(raw.local ?? {}, { binary: Bun.which("pi") ?? "pi", node: Bun.which("node") ?? "node", root: join(stateDir, "hosts") });
+  local.root = canonicalParent(local.root);
   common.runtime.binary = local.binary;
   return { common, local, machines };
 }

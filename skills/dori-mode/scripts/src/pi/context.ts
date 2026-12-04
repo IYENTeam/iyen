@@ -77,7 +77,15 @@ export function createPiContext(cfg: PiConfig): PiContext {
     const machine = on ? cfg.machines[on] : cfg.local;
     if (!machine) throw new Error(`Unknown hc machine ${on}`);
     const remote: FlowDeps["run"] = (args, opts) => machineRun(cfg, on, args, opts);
-    const invoke = async (key: string, action: string) => callPi<RuntimeSnapshot>((await bound(key)).target, action);
+    const invoke = async (key: string, action: string) => {
+      const { target, epoch } = await bound(key);
+      const snapshot = await callPi<RuntimeSnapshot>(target, action);
+      if (action === "hold" || action === "release") await registry.update(key, current => {
+        if (current.runtime?.hostInstanceId !== epoch) throw new Error("Pi binding changed during hold or release");
+        return { ...current, runtime: { ...current.runtime!, state: snapshot.state, held: snapshot.held, activeTurnId: snapshot.activeTurnId } };
+      });
+      return snapshot;
+    };
     return {
       config: cfg.common, registry, clock: realClock, run: on ? remote : run,
       runtime: {
@@ -89,7 +97,7 @@ export function createPiContext(cfg: PiConfig): PiContext {
           await stopPi(target);
           await registry.update(key, l => {
             if (l.runtime?.hostInstanceId !== epoch) throw new Error("Pi host changed during stop");
-            return { ...l, runtime: { ...l.runtime!, state: "stopped" } };
+            return { ...l, hcTerminal: undefined, runtime: { ...l.runtime!, state: "stopped" } };
           });
         },
       },

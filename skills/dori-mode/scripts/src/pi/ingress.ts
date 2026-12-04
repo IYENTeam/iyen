@@ -45,7 +45,7 @@ export const acceptPiIngress = async (ctx: PiContext, source: IngressSource, eve
 };
 
 /** Start only configured adapters. The returned stop callback drains accepted frames before release. */
-export const startPiIngress = (ctx: PiContext): (() => Promise<void>) => {
+export const startPiIngress = (ctx: PiContext, accept: (source: IngressConfig,event: unknown) => Promise<unknown> = (source,event) => acceptPiIngress(ctx,source,event)): (() => Promise<void>) => {
   const children = new Set<ReturnType<typeof Bun.spawn>>();
   const readers: Promise<void>[] = [];
   const shutdown = new AbortController(); let stopping = false;
@@ -71,7 +71,7 @@ export const startPiIngress = (ctx: PiContext): (() => Promise<void>) => {
               const line = pending.slice(0, at); pending = pending.slice(at + 1);
               if (!line.trim()) continue;
               const event = JSON.parse(line);
-              await acceptPiIngress(ctx, source, event);
+              await accept(source, event);
               const sink = child.stdin as Bun.FileSink;
               sink.write(JSON.stringify({ ack: event.id, thread: event.thread }) + "\n"); await sink.flush();
             }

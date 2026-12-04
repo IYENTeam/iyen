@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { realpathSync, mkdirSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { claimDone, closeLane, objectDone } from "../done-flow.ts";
 import { pauseLane, resumeLane } from "../pause.ts";
@@ -116,8 +116,8 @@ async function validateNew(ctx: PiContext, args: any): Promise<{ original: strin
   machine(ctx, args.on);
   // A remote cwd is a target path, never resolved against the operator's checkout.
   if (args.on !== undefined && (!args.cwd || !posix.isAbsolute(args.cwd))) throw new Error("Remote launch requires explicit absolute cwd");
-  const original = args.on === undefined ? resolve(args.cwd ?? ctx.cfg.common.defaultCwd) : posix.normalize(args.cwd);
-  const text = await Bun.file(required(args.brief, "Operator-local brief file")).text();
+  const original = args.on === undefined ? realpathSync(resolve(args.cwd ?? ctx.cfg.common.defaultCwd)) : posix.normalize(args.cwd);
+  const text = args.briefText !== undefined ? required(args.briefText, "Brief text") : await Bun.file(required(args.brief, "Operator-local brief file")).text();
   if (!await pathExists(ctx, args.on, original)) throw new Error("Target cwd does not exist");
   return { original, text };
 }

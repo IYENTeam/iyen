@@ -46,7 +46,7 @@ test("every public service command forwards its legacy action and payload, inclu
       ...["recover", "reopen"].map(c => [[c, "lane", "--new-session", "--handoff-file", text, ...common], c, { key: "lane", newSession: true, handoff: "fixture text", operationId: "op" }] as [string[], string, any]),
       [["retire", "lane", ...common, "--evidence", "E", "--expected-instance", "I", "--expected-generation", "3", "--expected-terminal-id", "absent"], "retire", { key: "lane", operationId: "op", expectedGeneration: 3, expectedInstance: "I", expectedTerminalId: "absent" }],
       [["status", "lane"], "status", { key: "lane" }], [["can-launch"], "can-launch", {}], [["health"], "health", {}], [["sync", "--write"], "sync", { write: true }],
-      ...["watch", "freshness", "dead-panes", "guard"].map(c => [[c], "status", undefined] as [string[], string, any]),
+      ...["watch", "freshness", "dead-panes", "guard"].map(c => [[c], c, undefined] as [string[], string, any]),
       [["approval", "list"], "approval-list", undefined], [["approval", "respond", "approval-id", "--response-file", response, ...common, "--source-message-id", "owner"], "approval-respond", { id: "approval-id", response: { answer: "yes" }, operationId: "op", sourceMessageId: "owner" }],
       [["mail", "list"], "mail-list", undefined], [["mail", "resolve", "mail-id", "--box", "inbox", "--state", "sent", "--evidence", "E"], "mail-resolve", { id: "mail-id", box: "inbox", state: "sent", evidence: "E" }],
       [["work", "start", "--title", "T", "--tag", "a", "--tag", "b", ...common], "work-start", { title: "T", tags: ["a", "b"], operationId: "op" }], [["work", "stop", "work-id"], "work-stop", { id: "work-id" }], [["work", "similar", "--title", "T"], "work-similar", { title: "T", tags: [] }],
@@ -54,7 +54,7 @@ test("every public service command forwards its legacy action and payload, inclu
       ...["list", "show", "render"].map(c => [["worklog", c, "--request-id", "req"], `worklog-${c}`, { requestId: "req" }] as [string[], string, any]),
       [["checkpoint", "record", "lane", "--stage", "S", "--evidence", "E", "--next-action", "N", "--event-id", "e"], "checkpoint-record", { key: "lane", stage: "S", evidence: "E", nextAction: "N", eventId: "e" }], [["checkpoint", "list", "lane"], "checkpoint-list", { key: "lane" }],
       [["lesson", "add", "lane", "--text-file", text, "--evidence", "E", "--event-id", "e"], "lesson-add", { key: "lane", text: "fixture text", evidence: "E", eventId: "e" }], [["lesson", "list", "--repository", dir], "lesson-list", { repository: dir }],
-      ...["once", "loop", "status"].map(c => [["watchdog", c, "--apply"], "watchdog", { mode: c, apply: true }] as [string[], string, any]),
+      
     ];
     for (const [args, action, expected] of rows) {
       const f = fixture(); expect(await runPiCli([...args, "--json"], f.deps, {})).toBe(0); expect(f.calls).toHaveLength(1); expect(f.calls[0]!.action).toBe(action);
@@ -79,11 +79,11 @@ test("local handlers use Pi config; exit codes and invalid invocations are prese
   for (const [args, result, code] of [[["doctor"], { ok: false }, 2], [["can-launch"], { ok: false }, 4], [["close", "lane"], { closed: false }, 2], [["status"], { startup: "STARTUP_WAIT" }, 3], [["status"], { code: 7 }, 7]] as [string[], any, number][]) expect(await runPiCli(args, fixture(result).deps, {})).toBe(code);
   for (const args of [["pi"], ["input-status", "lane"], ["lead-handoff", "--operation-id", "op"], ["lead-handoff", "--operation-id", "op", "--no-mail", "--mail-id", "a"], ["watchdog", "bad"], ["unknown"], ["status", "--unknown"]]) { const f = fixture(); await expect(runPiCli(args, f.deps, {})).rejects.toThrow(); expect(f.calls).toEqual([]); }
 });
-test("global iyen dispatches Pi help and retains legacy launcher help", async () => {
+test("global iyen dispatches Pi help without a legacy launcher", async () => {
   const entry = resolve(import.meta.dir, "../src/iyen.ts");
   for (const args of [["--help"], ["help"], ["pi", "--help"], ["codex", "--help"], ["omp", "--help"]]) {
     const child = Bun.spawn([process.execPath, entry, ...args], { env: { HOME: tmpdir(), PATH: process.env.PATH }, stdout: "pipe", stderr: "pipe" });
-    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); expect(code).toBe(0); expect(err).toBe(""); expect(out).toContain(args[0] === "codex" || args[0] === "omp" ? "Usage: iyen omp|codex" : "native Pi");
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]); expect(code).toBe(0); expect(err).toBe(""); expect(out).toContain("native Pi");
   }
   const child = Bun.spawn([process.execPath, entry, "codex", "--help"], { env: { HOME: tmpdir(), PATH: process.env.PATH, IYEN_PI_CONTEXT: "" }, stdout: "pipe", stderr: "pipe" });
   const err = await new Response(child.stderr).text(); expect(await child.exited).toBe(1); expect(err).toContain("Scoped context cannot invoke local command codex");

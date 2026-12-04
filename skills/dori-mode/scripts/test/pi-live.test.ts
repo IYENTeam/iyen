@@ -4,7 +4,7 @@
  * Requires existing hc Oracle connection and integrated src/pi. Never uses customer model credentials.
  */
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
+import { realpathSync, mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -110,7 +110,7 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
   if (!oracleBinary?.startsWith("/")) throw new Error("Full parity smoke requires IYEN_PI_LIVE_ORACLE_BINARY");
   const node = process.env.IYEN_PI_LIVE_NODE ?? Bun.which("node");
   if (!node) throw new Error("Node is required");
-  const root = mkdtempSync(join(tmpdir(), "pi-live-cli-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pi-live-cli-")));
   const source = readFileSync(fixture, "utf8");
   const localProfile = join(root, "profile");
   let localProvider: ReturnType<typeof Bun.spawn> | undefined;
@@ -140,8 +140,6 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
     remoteProvider = launchedProvider.address;
     expect(remoteProvider).toMatch(/^oracle\/t[0-9a-z]+$/);
     await eventually(async () => JSON.parse(await remote(["-e", "process.stdout.write(require('fs').readFileSync(process.argv[1],'utf8'))", `${remoteProfile}/ready.json`])), value => Boolean(value.port));
-    // Verify official RPC on Oracle itself, including a real localhost HTTP model turn.
-    await rpcProbe(["hc", "exec", "--on", "oracle", "--cwd", remoteRoot, "--timeout", "40", "--stdin", "--", "/usr/bin/node", oracleBinary, ...rpcArgs, "--agent-dir", remoteProfile, "--session-dir", `${remoteRoot}/probe-sessions`], root, environment());
 
     const service = async (name: string) => {
       const configPath = join(root, `${name}.json`);

@@ -174,7 +174,18 @@ async function launches(target: Omit<PiTarget, "address" | "sessionId" | "sessio
   const all = Array.isArray(result) ? result : result?.terminals;
   if (!Array.isArray(all)) throw new Error("Invalid Pi terminal listing");
   // hc ls may include multiple machines; an unqualified address is never a remote match.
-  return all.filter(value => value.labels?.[`${LABEL}fingerprint`] === fingerprint(target) && addressMachine(value.address) === target.machine);
+  const matches: Terminal[] = [];
+  for (const row of all) {
+    if (addressMachine(row.address) !== target.machine) continue;
+    // hc ls omits labels in its compact JSON. Inspect the returned exact
+    // address before deciding whether a previous launch already exists.
+    const full = row.labels ? row : parsed<Terminal>(await hc(["get","--json",row.address]), "Pi terminal reconciliation");
+    if (full.labels?.[`${LABEL}fingerprint`] === fingerprint(target)) {
+      verifyTerminal(full, { ...target, address: row.address }, false);
+      matches.push(full);
+    }
+  }
+  return matches;
 }
 export async function startPi(cfg: PiConfig, spec: PiLaunch): Promise<PiTarget> {
   const machine = machineConfig(cfg, spec.on);
@@ -191,7 +202,7 @@ export async function startPi(cfg: PiConfig, spec: PiLaunch): Promise<PiTarget> 
   const source = readFileSync(new URL("./host.mjs", import.meta.url), "utf8");
   parsed<unknown>(await execute(machine, spec.on, [machine.node, "-e", DEPLOY], { cwd: spec.cwd }, JSON.stringify({ root: machine.root, source })), "Pi host deployment");
   const { on: _on, ...launch } = spec;
-  const payload = Buffer.from(JSON.stringify({ ...launch, binary: machine.binary, controlDir: base.controlDir })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ ...launch, agentDir: machine.agentDir, binary: machine.binary, controlDir: base.controlDir })).toString("base64url");
   const made = await hc(["run", "--bg", "--json", ...(spec.on ? ["--on", spec.on] : []), "--no-parent", "--outlive-parent", "--no-notify", "--cwd", spec.cwd,
     ...Object.entries(launchLabels(base)).flatMap(([key, value]) => ["--label", `${key}=${value}`]), "--", machine.node, join(machine.root, "host.mjs"), "serve", payload],
     { timeoutMs: startupMs });
