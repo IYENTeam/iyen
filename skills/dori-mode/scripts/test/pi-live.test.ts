@@ -174,8 +174,15 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
     const payload = join(root, "input.txt"); writeFileSync(payload, "Return the smoke marker again.");
     for (const on of [undefined, "oracle"]) {
       const key = on ? "remote-smoke" : "local-smoke";
-      const cwd = on ? remoteRoot : root;
-      const launched = await owner.cli("launch", key, "--title", key, "--brief", brief, "--done", 'command ["/usr/bin/true"]', "--cwd", cwd, "--model", model, "--effort", effort, ...(on ? ["--on", on] : []));
+      const scratch = on ? remoteRoot : root;
+      const cwd = join(scratch,"repo"), bare = join(scratch,"origin.git");
+      const exec = (argv: string[]) => hc(["exec", ...(on ? ["--on",on] : []), "--", ...argv]);
+      await exec(["git","init","--bare",bare]);
+      await exec(["git","init","-b","main",cwd]);
+      await exec(["git","-C",cwd,"-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-m","base"]);
+      await exec(["git","-C",cwd,"push",bare,"main:refs/heads/main"]);
+      await exec(["git","-C",cwd,"fetch",bare,"main:refs/remotes/origin/main"]);
+      const launched = await owner.cli("launch", key, "--worktree", "--title", key, "--brief", brief, "--done", 'command ["/usr/bin/true"]', "--cwd", cwd, "--model", model, "--effort", effort, ...(on ? ["--on", on] : []));
       expect(launched.startup).toStartWith("STARTUP_OK");
       const lane = owner.row(key); targets.push(lane.pi);
       expect(lane.pi.machine).toBe(on);
@@ -200,7 +207,14 @@ hcLive("real CLI serve and upstream Pi lifecycle across local and Oracle hc addr
       await owner.cli("resume", key);
       expect(owner.row(key).status).toBe("working");
       expect(await owner.cli("close", key, "--note", "Disposable smoke completed")).toMatchObject({ closed: true });
-      expect(owner.row(key).status).toBe("closed");
+      const closed = owner.row(key);
+      expect(closed.status).toBe("closed");
+      expect(closed.resumeRefs[lane.cwd].sha).toMatch(/^[a-f0-9]{40}$/);
+      const resumed = await owner.cli("reopen",key,"--operation-id","reopen-"+key);
+      targets.push(resumed.lane.pi);
+      expect(resumed.sessionId).toBe(lane.pi.sessionId);
+      expect(resumed.lane.pi.address).not.toBe(lane.pi.address);
+      expect((await owner.cli("close",key,"--note","Resume verified")).closed).toBe(true);
     }
 
     // Separate services borrow exact existing native sessions; detach/handoff must never stop them.

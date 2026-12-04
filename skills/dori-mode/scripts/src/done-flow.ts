@@ -96,8 +96,8 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
     if (blocked.length) return { closed: false, lines: [...lines, ...blocked] };
     const head = await deps.run(["git", "-C", wt, "rev-parse", "HEAD"]);
     const branch = await deps.run(["git", "-C", wt, "branch", "--show-current"]);
-    if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(head.out)) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: cannot save worktree resume point`] };
-    await deps.registry.update(lane.key, l => ({ ...l, resumeRefs: { ...l.resumeRefs, [wt]: { sha: head.out, branch: branch.code === 0 ? branch.out || undefined : undefined } } }));
+    if (head.code !== 0 || !/^[0-9a-f]{40,64}$/.test(head.out.trim())) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: cannot save worktree resume point`] };
+    await deps.registry.update(lane.key, l => ({ ...l, resumeRefs: { ...l.resumeRefs, [wt]: { sha: head.out.trim(), branch: branch.code === 0 ? branch.out.trim() || undefined : undefined } } }));
     const result = await deps.run(["git", "-C", fenced.repository ?? deps.config.defaultCwd, "worktree", "remove", wt]);
     if (result.code !== 0) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: worktree cleanup failed`] };
     cleanup.push(`worktree ${wt} removed`);

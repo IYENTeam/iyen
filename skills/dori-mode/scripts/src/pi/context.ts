@@ -93,6 +93,8 @@ export function createPiContext(cfg: PiConfig): PiContext {
       runtime: {
         inspect: key => invoke(key, "inspect"), input, hold: key => invoke(key, "hold"), release: key => invoke(key, "release"),
         stop: async key => {
+          const saved = await registry.read(key);
+          if (saved?.role !== "lead" && saved?.runtime?.state === "stopped" && saved.pi?.instance === saved.runtime.hostInstanceId && !saved.hcTerminal) return;
           const { lane: current, target, epoch } = await bound(key);
           if (current.role === "lead") throw new Error("Use the Pi lead lifecycle for the lead");
           if (current.runtime?.state === "stopped") return;

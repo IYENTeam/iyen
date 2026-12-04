@@ -24,7 +24,7 @@ const targetOf = (lane: Lane): PiTarget => {
   const target = lane.pi;
   if (!target || lane.runtime?.kind !== "pi" || lane.runtime.backend !== "hc-pi" || target.key !== lane.key ||
     target.instance !== lane.runtime.hostInstanceId || target.sessionId !== lane.runtime.threadId ||
-    target.cwd !== lane.cwd || target.machine !== lane.machine || target.address !== lane.hcTerminal)
+    target.cwd !== lane.cwd || target.machine !== lane.machine || (target.address !== lane.hcTerminal && !(lane.runtime.state === "stopped" && lane.hcTerminal === undefined)))
     throw new Error("Exact managed Pi binding required; reconcile target identity");
   return target;
 };
@@ -208,7 +208,8 @@ async function adopt(ctx: PiContext, args: any) {
 async function restoreCwd(ctx: PiContext, lane: Lane) {
   const cwd = required(lane.cwd, "Recorded cwd");
   if (await pathExists(ctx, lane.machine, cwd)) return;
-  const saved = lane.resumeRefs?.[cwd];
+  const ref = lane.resumeRefs?.[cwd];
+  const saved = ref && { sha: ref.sha.trim(), branch: ref.branch?.trim() };
   if (!saved || !lane.repository || !lane.worktrees?.includes(cwd)) throw new Error("Missing cwd has no owned resume point");
   sha(saved.sha);
   if (saved.branch) {
