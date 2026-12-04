@@ -8,11 +8,49 @@ Iyen 的消息主会话和工作通道使用 upstream Pi，通过 Herdr Core (`h
 
 需要 Bun、Node.js、upstream Pi、Herdr Core，以及提供商和消息账户认证。
 
-```sh
-cd skills/dori-mode/scripts
-bun install --frozen-lockfile
-bun link
+将原版 Pi 安装到独立目录，让 SenPI 继续使用自己的 `pi` 命令。
+支持的包为 `@earendil-works/pi-coding-agent` **1.8.x**，示例固定为 1.8.0。
+安装器与主机会解析符号链接，并验证 npm 包名、版本、CLI 入口和报告版本；
+拒绝包装脚本及 SenPI/OMP 可执行文件。
 
+```sh
+npm install --prefix "$HOME/.local/share/iyen/upstream-pi" @earendil-works/pi-coding-agent@1.8.0
+export IYEN_PI_BINARY="$HOME/.local/share/iyen/upstream-pi/node_modules/.bin/pi"
+"$IYEN_PI_BINARY" --version
+# From the repository root; requires git, Bun 1.3+, Python 3, Node.js and hc:
+bash install.sh
+```
+
+将以下占位路径替换为各机器上的绝对路径，`node` 也必须使用绝对路径。
+手动 `bun link` 不会创建配置。安装器仅在配置不存在时创建，保留已有文件。
+
+```json
+{
+  "stateDir": "pi-state",
+  "defaultCwd": "/absolute/project",
+  "runtime": {"kind": "pi"},
+  "local": {
+    "binary": "/absolute/iyen/upstream-pi/node_modules/.bin/pi",
+    "node": "/absolute/bin/node",
+    "root": "/absolute/private/pi-hosts"
+  },
+  "machines": {
+    "worker": {
+      "binary": "/remote/iyen/upstream-pi/node_modules/.bin/pi",
+      "node": "/remote/bin/node",
+      "root": "/remote/private/pi-hosts"
+    }
+  }
+}
+```
+
+本地会话也由 Herdr Core 管理。不带 `--on` 使用 `local`，`--on worker` 使用
+`machines.worker`。在目标机器上安装 Node.js、原版 Pi 并配置提供商认证。
+通过 `hc machine ls --json` 确认机器名；远程路径和 cwd 属于远程文件系统。
+服务运行于操作端，远程失败不会回退本地。可选的 `agentDir` 为各目标上的绝对 Pi
+配置目录；若 SenPI 共用默认认证状态，请指定独立目录。
+
+```sh
 iyen doctor
 iyen serve
 # Separate operator shell:
@@ -21,7 +59,7 @@ iyen status lead
 iyen health
 ```
 
-配置使用 `IYEN_PI_CONFIG` 或 `${XDG_CONFIG_HOME:-~/.config}/iyen/pi.json`，
+配置使用 `IYEN_PI_CONFIG` 或 `${XDG_CONFIG_HOME:-$HOME/.config}/iyen/pi.json`，
 `IYEN_PI_STATE_DIR` 可选择 Pi 状态目录。远程机器使用 `--on MACHINE`。
 请用 `iyen help` 查看实际命令。安装的 `dori` 也调用同一个 Pi 命令分发器。
 

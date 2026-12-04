@@ -58,7 +58,6 @@ BRIDGE reply --thread REF --text-file FILE --operation-id STABLE_ID
 
 Ordinary authenticated owner conversation is delivered only to the lead. Attaching a worker to the same messenger thread supplies a report destination, not conversation ownership. Forward a bounded instruction to a worker with the scoped `input` action when appropriate; do not expect owner follow-ups to reach workers automatically. Explicit owner control envelopes keep their existing lane/thread checks.
 
-
 Verify delivery before claiming the reply was sent. For work requests, share
 the result, material progress, or a blocker. Do not send routine
 “이연: 작업 진행 중입니다.” or “이연: 현재 응답을 마쳤습니다.” messages, fixed-interval
@@ -105,6 +104,14 @@ steering active. A worker's idle/done status alone is not completion evidence.
 
 ## Start and verify the Pi lead
 
+Install original `@earendil-works/pi-coding-agent` 1.8.x in a separate prefix
+when SenPI is also installed; see [installation](../../README.md#install-and-start).
+Set `IYEN_PI_BINARY` to its absolute CLI path for `install.sh`. The installer and
+host verify npm package identity, version, CLI entry and reported version rather
+than trusting a command named `pi`. Keep SenPI's binary and state intact.
+Set absolute `binary`, `node` and private `root` paths in `local` and each
+`machines` entry of the Pi config. Manual `bun link` does not create config.
+
 Iyen uses upstream Pi for the lead and worker lanes. From an operator shell,
 use the installed `iyen` CLI and an explicit model and reasoning effort:
 
@@ -117,8 +124,15 @@ iyen status lead
 iyen health
 ```
 
-Use `--on MACHINE` for a configured Herdr Core machine. The service owns the
-exact Pi session and machine-qualified terminal binding; preserve that identity
+Herdr Core manages local sessions as well as remote ones. Without `--on`, the
+service uses `local`; use `--on MACHINE` for a configured `machines` entry and
+verify its name with `hc machine ls --json`. Install Node.js and original Pi and
+configure provider authentication on every selected target. Paths and cwd are
+on that target's filesystem. The service runs on the operator machine; a remote
+failure must not fall back to local. Optional absolute `agentDir` selects the
+native Pi profile on that target; keep it separate if SenPI shares the default.
+
+The service owns the exact Pi session and machine-qualified terminal binding; preserve that identity
 and use the scoped bridge it supplies for ongoing work. Do not attach this
 Codex/OMP conversation, invoke the removed Python activation scripts, or infer
 session identity from focus, newest files, cwd alone, or an idle status.
@@ -126,10 +140,10 @@ session identity from focus, newest files, cwd alone, or an idle status.
 same Pi commands and cannot start the old service.
 
 Configuration uses `IYEN_PI_CONFIG`, defaulting to
-`${XDG_CONFIG_HOME:-~/.config}/iyen/pi.json`; `IYEN_PI_STATE_DIR` can explicitly
+`${XDG_CONFIG_HOME:-$HOME/.config}/iyen/pi.json`; `IYEN_PI_STATE_DIR` can explicitly
 select the Pi state store. Existing messenger grants, persona and history are
 not permission to move or replay old mail. Keep historical Codex/OMP stores
-separate and read-only. See `../dori-mode/references/setup.md`.
+separate and read-only. See [Pi setup](../dori-mode/references/setup.md).
 
 ## Operate through the supplied bridge
 
@@ -148,7 +162,7 @@ bypass a scoped refusal. Inspect `BRIDGE help` for the installed command contrac
 For delegated work, provide exact cwd/worktree, file ownership, evidence,
 constraints, model/effort and a checkable Done condition. Preserve unrelated
 terminals and user focus. Review actual artifacts and checks before integration.
-See `../dori-mode/SKILL.md` for lane controls and completion policy.
+See [dori-mode](../dori-mode/SKILL.md) for lane controls and completion policy.
 
 ## Pause, stop, handoff and recovery
 

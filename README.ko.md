@@ -8,11 +8,49 @@
 
 Bun, Node.js, upstream Pi, Herdr Core 및 프로바이더·메신저 인증을 준비하세요.
 
-```sh
-cd skills/dori-mode/scripts
-bun install --frozen-lockfile
-bun link
+SenPI가 자신의 `pi` 명령을 유지하도록 원본 Pi를 별도 경로에 설치합니다.
+지원 패키지는 `@earendil-works/pi-coding-agent` **1.8.x**이며 예시는 1.8.0으로 고정합니다.
+설치기와 호스트는 심볼릭 링크를 해석하고 npm 패키지명·버전·CLI 진입점·보고 버전을
+검증합니다. 래퍼나 SenPI/OMP 실행 파일은 거부합니다.
 
+```sh
+npm install --prefix "$HOME/.local/share/iyen/upstream-pi" @earendil-works/pi-coding-agent@1.8.0
+export IYEN_PI_BINARY="$HOME/.local/share/iyen/upstream-pi/node_modules/.bin/pi"
+"$IYEN_PI_BINARY" --version
+# From the repository root; requires git, Bun 1.3+, Python 3, Node.js and hc:
+bash install.sh
+```
+
+각 머신의 절대 경로로 아래 값을 바꾸세요. `node`도 절대 경로여야 합니다.
+수동 `bun link`는 설정을 만들지 않습니다. 설치기는 설정이 없을 때만 생성하고 기존 파일을 보존합니다.
+
+```json
+{
+  "stateDir": "pi-state",
+  "defaultCwd": "/absolute/project",
+  "runtime": {"kind": "pi"},
+  "local": {
+    "binary": "/absolute/iyen/upstream-pi/node_modules/.bin/pi",
+    "node": "/absolute/bin/node",
+    "root": "/absolute/private/pi-hosts"
+  },
+  "machines": {
+    "worker": {
+      "binary": "/remote/iyen/upstream-pi/node_modules/.bin/pi",
+      "node": "/remote/bin/node",
+      "root": "/remote/private/pi-hosts"
+    }
+  }
+}
+```
+
+로컬 세션도 Herdr Core로 관리합니다. `--on`이 없으면 `local`, `--on worker`이면
+`machines.worker`를 사용합니다. 대상 머신에 Node.js와 원본 Pi 및 프로바이더 인증을 준비하세요.
+`hc machine ls --json`으로 이름을 확인합니다. 원격 경로와 cwd는 원격 파일시스템 기준입니다.
+서비스는 운영자 머신에서 실행하며 원격 실패 시 로컬로 대체하지 않습니다. 선택적인 `agentDir`은
+각 머신의 절대 Pi 프로필 경로입니다. SenPI와 기본 인증 상태를 공유한다면 별도 프로필을 지정하세요.
+
+```sh
 iyen doctor
 iyen serve
 # Separate operator shell:
@@ -21,7 +59,7 @@ iyen status lead
 iyen health
 ```
 
-설정은 `IYEN_PI_CONFIG` 또는 `${XDG_CONFIG_HOME:-~/.config}/iyen/pi.json`을
+설정은 `IYEN_PI_CONFIG` 또는 `${XDG_CONFIG_HOME:-$HOME/.config}/iyen/pi.json`을
 사용하며 `IYEN_PI_STATE_DIR`로 Pi 상태 경로를 지정할 수 있습니다. 원격 머신은
 `--on MACHINE`으로 선택합니다. 자세한 명령은 `iyen help`를 확인하세요.
 설치된 `dori`도 같은 Pi 명령을 실행합니다.

@@ -12,16 +12,55 @@ turns. An idle terminal or inbox ACK is not a delivery receipt.
 Requirements: Bun, Node.js, upstream Pi, Herdr Core, and configured provider and
 messenger authentication. Use git for repository work and gh for GitHub signals.
 
+Install original Pi into a separate prefix so SenPI can keep its own `pi` command.
+Iyen supports `@earendil-works/pi-coding-agent` **1.8.x**; the pinned example uses
+1.8.0. The installer and host resolve symlinks and verify the npm package name,
+version, CLI entry and reported version; a wrapper or SenPI/OMP binary is rejected.
+
 ```sh
-cd skills/dori-mode/scripts
-bun install --frozen-lockfile
-bun link
+npm install --prefix "$HOME/.local/share/iyen/upstream-pi" @earendil-works/pi-coding-agent@1.8.0
+export IYEN_PI_BINARY="$HOME/.local/share/iyen/upstream-pi/node_modules/.bin/pi"
+"$IYEN_PI_BINARY" --version
+# From the repository root; requires git, Bun 1.3+, Python 3, Node.js and hc:
+bash install.sh
 ```
 
-Configure `${XDG_CONFIG_HOME:-~/.config}/iyen/pi.json` (or `IYEN_PI_CONFIG`) using
-[the Pi setup guide](skills/dori-mode/references/setup.md) and the
-[example](skills/dori-mode/references/config.example.json). Select a separate Pi
-state store; `IYEN_PI_STATE_DIR` can override it. Do not overwrite old settings.
+Set absolute paths on each selected machine. Replace the placeholders below;
+`node` must also be absolute. Manual `bun link` does not create this config.
+The installer creates it only when absent and preserves an existing file.
+
+```json
+{
+  "stateDir": "pi-state",
+  "defaultCwd": "/absolute/project",
+  "runtime": {"kind": "pi"},
+  "local": {
+    "binary": "/absolute/iyen/upstream-pi/node_modules/.bin/pi",
+    "node": "/absolute/bin/node",
+    "root": "/absolute/private/pi-hosts"
+  },
+  "machines": {
+    "worker": {
+      "binary": "/remote/iyen/upstream-pi/node_modules/.bin/pi",
+      "node": "/remote/bin/node",
+      "root": "/remote/private/pi-hosts"
+    }
+  }
+}
+```
+
+Herdr Core manages local sessions too. Without `--on`, Iyen uses `local`; with
+`--on worker`, it uses `machines.worker`. Install Node.js and original Pi and
+configure provider authentication on that target. Discover names with
+`hc machine ls --json`; remote paths and cwd belong to the remote filesystem.
+The service stays on the operator machine. A remote failure never selects local
+as a fallback. `agentDir` optionally selects an absolute native Pi profile on
+each target; use a separate profile if SenPI shares your default provider state.
+
+Configuration: `${XDG_CONFIG_HOME:-$HOME/.config}/iyen/pi.json` or `IYEN_PI_CONFIG`.
+`IYEN_PI_STATE_DIR` overrides the separate Pi state store. Keep historical stores
+read-only. See [Pi setup](skills/dori-mode/references/setup.md); use absolute
+executables as above when adapting the [example](skills/dori-mode/references/config.example.json).
 
 ```sh
 iyen paths
