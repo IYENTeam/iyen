@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -151,9 +152,10 @@ async function serve(raw) {
   const sessionFile = spec.sessionFile || prior?.sessionFile;
   if (spec.sessionFile && !existsSync(spec.sessionFile)) throw new Error('Requested Pi session file is missing');
   if (sessionFile && !isAbsolute(sessionFile)) throw new Error('sessionFile must be absolute');
+  const instructions = join(controlDir, 'instructions.md');
   const args = [verified.executable, '--mode', 'rpc', '--agent-dir', agentDir, '--session-dir', join(controlDir, 'sessions'),
     '--extension', extension, '--model', spec.model, '--thinking', spec.effort,
-    '--append-system-prompt', `You are Iyen ${spec.role} ${spec.key}. Use the iyen_control tool or scoped iyen CLI for service actions. Follow your assigned brief; lifecycle and messenger authority is enforced by the service. Do not start unregistered workers.`,
+    '--append-system-prompt', spec.role === 'lead' && existsSync(instructions) ? instructions : `You are Iyen ${spec.role} ${spec.key}. Use the iyen_control tool or scoped iyen CLI for service actions. Follow your assigned brief; lifecycle and messenger authority is enforced by the service. Do not start unregistered workers.`,
     ...(sessionFile && existsSync(sessionFile) ? ['--session', sessionFile] : spec.sessionId || prior?.sessionId ? ['--session-id', spec.sessionId || prior.sessionId] : [])];
   const child = spawn(process.execPath, args, { cwd: spec.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting = new Map(), approvals = new Map();
@@ -197,6 +199,22 @@ async function serve(raw) {
     const all = bytes.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     if (all[0]?.type !== 'session' || all[0]?.id !== identity.sessionId || all[0]?.cwd !== spec.cwd) throw new Error('Pi session JSONL identity mismatch');
     return all.slice(1);
+  }
+  function failures() {
+    const origin = new Map(), failedTurns = new Map();
+    for (const entry of entries()) {
+      const message = entry.type === 'message' ? entry.message : undefined;
+      const user = message?.role === 'user' ? entry.id : origin.get(entry.parentId);
+      if (!user) continue;
+      origin.set(entry.id, user);
+      if (message?.role === 'assistant' && message.stopReason === 'error') {
+        // Provider errors may contain request bodies or credentials. Only the
+        // durable native outcome and exact originating entry leave the host.
+        const turnId = `pi-entry:${identity.sessionId}:${user}`;
+        failedTurns.set(turnId, { turnId, error:{ message:'Pi provider returned an error' } });
+      }
+    }
+    return [...failedTurns.values()];
   }
   function reconcile(operationId, text) {
     const op = own(durable.operations, required(operationId, 'operationId'));
@@ -267,6 +285,7 @@ async function serve(raw) {
     return closing;
   }
   async function dispatch(action, params) {
+    if (action === 'failures') return failures();
     if (action === 'operation') return reconcile(params.operationId, params.text);
     if (action === 'control') {
       const id = params.id || randomUUID(), action = required(params.action, 'control action');
@@ -288,9 +307,10 @@ async function serve(raw) {
       if (request.done && JSON.stringify({ done: true, ...(request.error !== undefined ? { error: request.error } : { result: request.result }) }) !== JSON.stringify(result)) throw new Error('Control result conflicts with acknowledged result');
       Object.assign(request, result); persist(); return { acknowledged: true };
     }
-    if (action === 'approvals') { pruneApprovals(); return [...approvals].map(([id, { request }]) => ({ id, request })); }
+    if (action === 'approvals') { pruneApprovals(); return [...approvals].map(([id, { request, expires }]) => ({ id, request, ...(expires ? {expiresAt: new Date(expires).toISOString()} : {}) })); }
     if (action === 'approval') {
       pruneApprovals(); const request = approvals.get(params.id)?.request; if (!request) throw new Error('Unknown or expired Pi UI request');
+      if (params.expectedRequest && !isDeepStrictEqual(params.expectedRequest, request)) throw new Error('Native dialog changed');
       let response = params.response;
       if (typeof response === 'boolean') response = { confirmed: response };
       else if (typeof response === 'string') response = { value: response };

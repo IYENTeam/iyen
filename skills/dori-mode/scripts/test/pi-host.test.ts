@@ -125,6 +125,7 @@ test('subprocess host relays native dialogs, scoped extension tools, CLI and hc 
   expect(await f.call('inspect')).toMatchObject({ state: 'waiting_approval' });
   expect(await f.call('approvals')).toMatchObject([{ id: 'ask', request: { method: 'confirm' } }]);
   await expect(f.call('approval', { id: 'ask', response: { value: 'yes' } })).rejects.toThrow('method');
+  await expect(f.call('approval', { id:'ask', response:true, expectedRequest:{ method:'confirm', title:'Different question' } })).rejects.toThrow('changed');
   await f.call('approval', { id: 'ask', response: true });
   await until(() => existsSync(join(f.spec.agentDir, 'approval.json')));
   expect(JSON.parse(readFileSync(join(f.spec.agentDir, 'approval.json'), 'utf8'))).toMatchObject({ type: 'extension_ui_response', id: 'ask', confirmed: true });
@@ -149,6 +150,20 @@ test('subprocess host relays native dialogs, scoped extension tools, CLI and hc 
   await f.call('hold'); await f.call('release'); f.stdin('human terminal task');
   await until(() => f.output().includes('pi-entry:native-session:user-3'));
   f.stdin('/hold'); await until(async () => (await f.call('inspect')).held); await f.stop();
+});
+
+test('failed turn observations use the native JSONL parent chain and redact provider details', async () => {
+  const f = fixture(); await f.start();
+  const receipt = await f.call('input', {operationId:'initial', text:'sample'});
+  const { sessionFile } = await f.call('inspect');
+  const entries = [
+    {type:'message', id:'intermediate', parentId:'user-1', message:{role:'toolResult'}},
+    {type:'message', id:'another-user', parentId:'user-1', message:{role:'user', content:'other'}},
+    {type:'message', id:'failed', parentId:'intermediate', message:{role:'assistant', stopReason:'error', errorMessage:'private provider payload'}},
+  ];
+  writeFileSync(sessionFile, entries.map(row => JSON.stringify(row) + '\n').join(''), { flag:'a' });
+  expect(await f.call('failures')).toEqual([{turnId:receipt.turnId, error:{message:'Pi provider returned an error'}}]);
+  await f.stop();
 });
 
 test('host rejects Senpi and persisted session identity mismatch', async () => {

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import type { Ran, RunOptions } from "../run.ts";
 import type { PiConfig, PiLaunch, PiMachine, PiTarget } from "./types.ts";
@@ -92,6 +92,14 @@ try {
     if (s.isSymbolicLink() || (directory ? !s.isDirectory() : !s.isFile()) || (s.mode & 0o077) || (process.getuid && s.uid !== process.getuid()) || fs.realpathSync(name) !== name) throw Error('Unsafe Pi private path');
   };
   privatePath(p.root, true);
+  if (p.instructions) {
+    fs.mkdirSync(p.controlDir,{ recursive:true, mode:0o700 });
+    privatePath(p.controlDir,true);
+    const prompt = path.join(p.controlDir, 'instructions.md');
+    temp = path.join(p.controlDir, '.prompt-' + crypto.randomUUID());
+    fs.writeFileSync(temp, p.instructions, {mode:0o600, flag:'wx'});
+    fs.renameSync(temp,prompt); temp = undefined;
+  }
   const file = path.join(p.root, 'host.mjs');
   if (fs.existsSync(file) || (() => { try { fs.lstatSync(file); return true; } catch { return false; } })()) privatePath(file, false);
   temp = path.join(p.root, '.host-' + crypto.randomUUID());
@@ -187,6 +195,15 @@ async function launches(target: Omit<PiTarget, "address" | "sessionId" | "sessio
   }
   return matches;
 }
+// The service reads its configured Iyen persona locally. Only a selected lead
+// receives this context, via a private file on that machine (never hc argv).
+function leadInstructions(cfg: PiConfig): string {
+  const skill = readFileSync(new URL("../../../../iyen/SKILL.md", import.meta.url), "utf8");
+  const dir = cfg.common.personaDir;
+  const persona = dir ? ["IDENTITY.md","SOUL.md","USER.md"].map(file => join(dir,file))
+    .filter(path => existsSync(path)).map(path => readFileSync(path,"utf8")) : [];
+  return [...persona, skill, "Use the scoped iyen executable in PATH wherever these instructions refer to BRIDGE."].join("\n\n");
+}
 export async function startPi(cfg: PiConfig, spec: PiLaunch): Promise<PiTarget> {
   const machine = machineConfig(cfg, spec.on);
   const startupMs = cfg.common.runtime.startupTimeoutMs;
@@ -200,7 +217,8 @@ export async function startPi(cfg: PiConfig, spec: PiLaunch): Promise<PiTarget> 
   const probe = await machineRun(cfg, spec.on, [machine.node, "-e", "const fs=require('node:fs');fs.accessSync(process.argv[1],fs.constants.X_OK)", machine.binary], { cwd: spec.cwd });
   parsed<unknown>({ ...probe, out: probe.code === 0 ? "null" : probe.out }, "Pi target preflight");
   const source = readFileSync(new URL("./host.mjs", import.meta.url), "utf8");
-  parsed<unknown>(await execute(machine, spec.on, [machine.node, "-e", DEPLOY], { cwd: spec.cwd }, JSON.stringify({ root: machine.root, source })), "Pi host deployment");
+  const instructions = spec.role === "lead" ? leadInstructions(cfg) : undefined;
+  parsed<unknown>(await execute(machine, spec.on, [machine.node, "-e", DEPLOY], { cwd: spec.cwd }, JSON.stringify({ root: machine.root, controlDir: base.controlDir, source, instructions })), "Pi host deployment");
   const { on: _on, ...launch } = spec;
   const payload = Buffer.from(JSON.stringify({ ...launch, agentDir: machine.agentDir, binary: machine.binary, controlDir: base.controlDir })).toString("base64url");
   const made = await hc(["run", "--bg", "--json", ...(spec.on ? ["--on", spec.on] : []), "--no-parent", "--outlive-parent", "--no-notify", "--cwd", spec.cwd,
