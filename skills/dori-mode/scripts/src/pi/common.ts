@@ -1,3 +1,4 @@
+import { savedServiceBinding } from "./binding.ts";
 import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -112,6 +113,12 @@ const readState = (path: string): any => { try { return JSON.parse(readFileSync(
 export const piHealth = async (ctx: PiContext) => {
   const lead = await ctx.registry.read("lead"); let snapshot: any, error: string | undefined;
   if (lead && statusOf(lead) !== "closed") try { snapshot = await inspectPiTarget(ctx, lead); } catch { error = "Pi lead target unavailable or unverified"; }
+  if (snapshot && lead && Object.hasOwn(snapshot, "serviceBinding") &&
+      !savedServiceBinding(readState(join(ctx.cfg.common.stateDir, "pi-service-bindings.json")), piTarget(lead),
+        JSON.stringify([lead.key,lead.runtime!.hostInstanceId,lead.runtime!.generation]), snapshot.serviceBinding)) {
+    snapshot = undefined;
+    error = "Pi lead service attachment is unavailable";
+  }
   const target = snapshot && lead ? piTarget(lead) : null;
   const held = Boolean(lead?.dispatchBlocked || lead?.runtime?.held || snapshot?.held);
   const rows = ctx.inbox.list().filter(row => row.target === "lead" && target && row.attachmentInstance === lead!.runtime?.hostInstanceId && (row.metadata as any)?.piGeneration === lead!.runtime?.generation && !(lead as any).piLead?.excludedInboxIds?.includes(row.id) && exact(provenance(row), target));

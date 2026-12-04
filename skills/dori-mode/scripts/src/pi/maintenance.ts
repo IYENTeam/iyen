@@ -1,3 +1,4 @@
+import { savedServiceBinding } from "./binding.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -382,6 +383,9 @@ async function notifyIncident(root: string, id: string, opts: PiWatchOptions = {
   if (!current() || snapshot?.instance !== target.instance || snapshot.key !== "lead" || snapshot.sessionId !== target.sessionId ||
     snapshot.threadId !== target.sessionId || snapshot.sessionFile !== target.sessionFile || snapshot.cwd !== target.cwd || snapshot.held ||
     snapshot.goal && snapshot.goal.status !== "active" || !["idle", "running"].includes(snapshot.state)) return watchStatus(root);
+  const serviceBinding = savedServiceBinding(watchRead(root, "pi-service-bindings.json"), target,
+    JSON.stringify(["lead", binding.instance, binding.generation]), snapshot.serviceBinding);
+  if (Object.hasOwn(snapshot, "serviceBinding") && !serviceBinding) return watchStatus(root);
   const args = { operationId: incident.id, text: incident.text };
   const proof = await native(target, "operation", args);
   if (!current() || opts.signal?.aborted) return watchStatus(root);
@@ -393,7 +397,7 @@ async function notifyIncident(root: string, id: string, opts: PiWatchOptions = {
   // Recheck after the asynchronous state fence release, before any submission.
   if (!current() || opts.signal?.aborted) return watchStatus(root);
   try {
-    await native(target, "input", args);
+    await native(target, "input", serviceBinding ? { ...args, _serviceBinding: serviceBinding } : args);
     // An input ACK is insufficient: prove the operation exists in the exact
     // native session JSONL, including the immutable incident text.
     const receipt = await native(target, "operation", args);
