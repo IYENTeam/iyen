@@ -53,7 +53,7 @@ export const piHelp = `iyen — native Pi messenger lead and lanes
   retire KEY --operation-id ID --evidence TEXT --expected-instance ID --expected-generation N [--expected-terminal-id ID|absent]
   recover KEY | reopen KEY [--text-file FILE] [--new-session --handoff-file FILE]
   adopt KEY --thread-id ID --pane ID --title T --brief FILE --done SIGNALS [--model M --effort E] --transfer-confirmed
-  sync [--write] | can-launch | watch | freshness | dead-panes | guard
+  sync [--write] | can-launch [--on MACHINE] | watch | freshness | dead-panes | guard [--on MACHINE]
   approval list | approval respond ID --response-file FILE [--operation-id ID (required for native Pi)]
   approval respond ID --response-file FILE --source-message-id ID (current attached lead)
   mail list | mail resolve ID --box inbox|outbox --state queued|sent --evidence TEXT
@@ -193,7 +193,8 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
     case "reopen": case "recover": result = await call(command, { key, text, operationId, threadId: opt("thread-id"), newSession: Boolean(values["new-session"]), handoff: opt("handoff-file") ? await deps.readText(need("handoff-file")) : undefined }); break;
     case "retire": result = await call(command, { key, operationId: need("operation-id"), evidence: need("evidence"), expectedInstance: need("expected-instance"), expectedGeneration: Number(need("expected-generation")), ...(opt("expected-terminal-id") ? { expectedTerminalId: opt("expected-terminal-id") } : {}) }); break;
     case "health": result = await call("health", {}); break;
-    case "status": case "can-launch": result = await call(command, { key }); break;
+    case "can-launch": result = await call(command, { on: opt("on") }); break;
+    case "status": result = await call(command, { key }); break;
     case "sync": result = await call(command, { write: Boolean(values.write) }); break;
     case "approval":
       result = key === "list" ? await call("approval-list") : key === "respond" ? await call("approval-respond", { id: flags.positionals[1], response: JSON.parse(await deps.readText(need("response-file"))), operationId: opt("operation-id"), sourceMessageId: opt("source-message-id") }) : (() => { throw new Error("approval list|respond required"); })(); break;
@@ -201,7 +202,8 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
       result = key === "list" ? await call("mail-list") :
         key === "resolve" ? await call("mail-resolve", { id: flags.positionals[1], box: need("box"), state: need("state"), evidence: need("evidence") }) :
         (() => { throw new Error("mail list|resolve required"); })(); break;
-    case "watch": case "freshness": case "dead-panes": case "guard":
+    case "guard": result = await call(command, opt("on") ? { on: opt("on") } : undefined); break;
+    case "watch": case "freshness": case "dead-panes":
       result = await call(command); break;
     default: throw new Error(`Unknown command ${command}`);
   }

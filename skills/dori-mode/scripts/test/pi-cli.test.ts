@@ -10,6 +10,7 @@ function fixture(result: any = { ok: true, closed: true }) {
   const calls: { action: string; args: any }[] = [], output: any[] = [], locals: string[] = [];
   let loads = 0;
   const deps: PiCliDeps = {
+    readText: path => Bun.file(path).text(),
     loadConfig: async () => { loads++; return config; },
     call: async (_cfg, action, args) => { calls.push({ action, args }); return result; },
     serve: async () => { locals.push("serve"); }, doctor: async () => { locals.push("doctor"); return result; },

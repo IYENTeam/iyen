@@ -1,5 +1,5 @@
 import { acquireSlot, pidAlive, releaseSlot } from "./heavy-slot.ts";
-import { guardTick, sampleHost } from "./host-guard.ts";
+import { loadavg } from "node:os";
 import { realClock, run } from "./run.ts";
 import { fetchHttp, MessengerError, UnsafeMessageError } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
@@ -21,8 +21,8 @@ switch (command) {
       const sep = rest.indexOf("--");
       const label = rest[0];
       const cmd = sep >= 0 ? rest.slice(sep + 1) : [];
-      if (!label || label === "--" || !cmd.length) die("usage: dori heavy <label> -- <command ...>");
-      const load = async () => (await sampleHost(run)).load1;
+      if (!label || label === "--" || !cmd.length) die("usage: iyen heavy <label> -- <command ...>");
+      const load = async () => loadavg()[0]!;
       const slot = await acquireSlot({ dir: `${config.stateDir}/heavy`, slots: config.heavySlots, maxLoad: config.heavyMaxLoad, clock: realClock, load, alive: pidAlive, pid: process.pid }, label ?? "");
       try {
         const child = Bun.spawn(cmd, { stdout: "inherit", stderr: "inherit", stdin: "inherit" });

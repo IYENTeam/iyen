@@ -131,16 +131,21 @@ test('subprocess host relays native dialogs, scoped extension tools, CLI and hc 
   await expect(f.call('approval', { id: 'ask', response: true })).rejects.toThrow('Unknown');
   await f.call('hold'); await f.call('release'); await f.call('input', { operationId: 'tool', text: 'TOOL' });
   const queued = await until(async () => { const q = await f.call('take-control'); return q.length ? q : false; });
-  expect(queued).toMatchObject([{ id: 'native-tool', action: 'report', args: { text: 'native', operationId: 'native-tool' } }]);
+  expect(queued).toMatchObject([{ id: 'native-tool', action: 'report', args: { text: 'native' } }]);
   expect(await f.call('take-control')).toEqual(queued);
   await f.call('finish-control', { id: queued[0].id, result: { recorded: true } });
   await until(() => existsSync(join(f.spec.agentDir, 'tool.json')));
   expect(await f.call('take-control')).toEqual([]);
   await expect(f.call('finish-control', { id: queued[0].id, result: { changed: true } })).rejects.toThrow('conflicts');
-  const cli = command([host, 'control', f.spec.controlDir, f.spec.instance, 'checkpoint-record', '--key', 'lane-a', '--text', 'CLI evidence']);
+  const path = join(f.dir, 'report text');
+  writeFileSync(path, 'CLI evidence');
+  const argv = ['report', 'lane-a', '--kind', 'milestone', '--text-file=' + path, '--event-id', 'evt'];
+  const proc = Bun.spawn([join(f.spec.controlDir, 'bin', 'iyen'), ...argv], {stdout:'pipe', stderr:'pipe'});
   const cliQueue = await until(async () => { const q = await f.call('take-control'); return q.length ? q : false; });
-  expect(cliQueue[0]).toMatchObject({ action: 'checkpoint-record', args: { key: 'lane-a', text: 'CLI evidence' } });
-  await f.call('finish-control', { id: cliQueue[0].id, result: { ok: true } }); expect(await cli).toMatchObject({ code: 0, out: '{"ok":true}\n' });
+  expect(cliQueue[0]).toMatchObject({ action:'cli', args:{ argv, files:{ [path]: 'CLI evidence' } } });
+  await f.call('finish-control', { id: cliQueue[0].id, result: { code:4, result:'held' } });
+  expect(await proc.exited).toBe(4);
+  expect(await new Response(proc.stdout).text()).toBe('held\n');
   await f.call('hold'); await f.call('release'); f.stdin('human terminal task');
   await until(() => f.output().includes('pi-entry:native-session:user-3'));
   f.stdin('/hold'); await until(async () => (await f.call('inspect')).held); await f.stop();
@@ -157,7 +162,7 @@ test('host rejects Senpi and persisted session identity mismatch', async () => {
 
 const upstreamBinary = process.env.IYEN_PI_TEST_BINARY;
 test.skipIf(!upstreamBinary)('real upstream 1.8 RPC boots isolated control and rejects missing credentials safely', async () => {
-  const f = fixture(upstreamBinary); await f.start(); const snap = await f.call('inspect'); expect(snap.binaryVersion).toMatch(/^1\.8\./);
+  const f = fixture(upstreamBinary); f.spec.effort = 'off'; await f.start(); const snap = await f.call('inspect'); expect(snap.binaryVersion).toMatch(/^1\.8\./);
   expect(snap.agentDir).toBe(f.spec.agentDir);
   await expect(f.call('input', { operationId: 'real', text: 'Host receipt smoke test' })).rejects.toThrow('No API key');
   expect(await f.call('operation', { operationId: 'real', text: 'Host receipt smoke test' })).toEqual({});

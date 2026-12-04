@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { existsSync, realpathSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync } from "node:fs";
 import { expandHome, parseConfig } from "../config.ts";
 import { run } from "../run.ts";
 import type { PiConfig, PiMachine } from "./types.ts";
@@ -30,8 +30,9 @@ export async function loadPiConfig(path = piConfigPath()): Promise<PiConfig> {
   if (raw.runtime?.kind && raw.runtime.kind !== "pi") throw new Error("Expected an Iyen Pi configuration");
   const base = dirname(resolve(path));
   const stateDir = resolve(base, expandHome(process.env.IYEN_PI_STATE_DIR ?? raw.stateDir ?? "pi-state"));
-  const common = parseConfig({ ...raw, runtime: { ...raw.runtime, kind: "pi" }, stateDir });
+  const common = parseConfig({ ...raw, runtime: { ...raw.runtime, kind: "pi", requiredVersion: raw.runtime?.requiredVersion ?? "1.8.0" }, stateDir });
   common.stateDir = stateDir;
+  common.personaDir = resolve(base, expandHome(raw.personaDir ?? "persona"));
   common.defaultCwd = resolve(base, expandHome(raw.defaultCwd ?? process.cwd()));
   if (raw.machines != null && (typeof raw.machines !== "object" || Array.isArray(raw.machines))) throw new Error("Expected a map of hc machines");
   const machines: Record<string, PiMachine> = Object.create(null);
@@ -40,6 +41,7 @@ export async function loadPiConfig(path = piConfigPath()): Promise<PiConfig> {
     machines[name] = machine(entry as PiMachine);
   }
   const local = machine(raw.local ?? {}, { binary: Bun.which("pi") ?? "pi", node: Bun.which("node") ?? "node", root: join(stateDir, "hosts") });
+  for (const key of ["node","binary"] as const) if (!isAbsolute(local[key])) local[key] = Bun.which(local[key]) ?? local[key];
   local.root = canonicalParent(local.root);
   common.runtime.binary = local.binary;
   return { common, local, machines };
@@ -48,10 +50,18 @@ export async function loadPiConfig(path = piConfigPath()): Promise<PiConfig> {
 export async function piDoctor(cfg: PiConfig) {
   const hc = await run(["hc", "machine", "ls", "--json"], { timeoutMs: 10000 });
   const checks = await Promise.all([[undefined, cfg.local] as const, ...Object.entries(cfg.machines)].map(async ([name, m]) => {
-    const prefix = ["hc", "exec", ...(name ? ["--on", name] : []), "--"];
-    const [node, help] = await Promise.all([[m.node, "--version"], [m.binary, "--help"]].map(argv => run([...prefix, ...argv], { timeoutMs: 15000 })));
-    const ok = node!.code === 0 && help!.code === 0 && /^pi - /m.test(help!.out) && help!.out.includes("--mode");
-    return { machine: name ?? "local", ok, binary: m.binary, node: node!.out, ...(ok ? {} : { detail: "Check hc connectivity and the configured Node and upstream Pi executables" }) };
+    try {
+      if (![m.binary, m.node, m.root].every(isAbsolute) || m.root === "/") throw new Error("Executable and private root paths must be absolute");
+      const probe = Bun.spawn(["hc", "exec", ...(name ? ["--on", name] : []), "--stdin", "--", m.node, "--input-type=module", "-", "verify", m.binary], {
+        stdin: new Blob([readFileSync(new URL("./host.mjs", import.meta.url))]), stdout: "pipe", stderr: "ignore", timeout: 15_000,
+      });
+      const [out, code] = await Promise.all([new Response(probe.stdout).text(), probe.exited]);
+      if (code !== 0) throw new Error("Check hc connectivity, Node, and upstream @earendil-works/pi-coding-agent 1.8.x");
+      const {node, version} = JSON.parse(out);
+      return { machine: name ?? "local", ok: true, binary: m.binary, node, version };
+    } catch (error) {
+      return { machine: name ?? "local", ok: false, binary: m.binary, detail: error instanceof Error ? error.message : "Pi probe failed" };
+    }
   }));
   return { ok: hc.code === 0 && checks.every(c => c.ok), hc: hc.code === 0, checks };
 }

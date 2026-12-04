@@ -2,7 +2,7 @@
 // Standalone upstream Pi 1.8 RPC host. No Bun or repository imports on the target.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,7 +116,7 @@ function writeBridge(controlDir, instance) {
   writeFileSync(extension, `import {call} from ${JSON.stringify(SELF)};\nexport default function(pi) {\n pi.registerTool({ name:'iyen_control', label:'Iyen control', description:'Call the scoped Iyen service. Use for lifecycle, reports, mailbox and messenger actions. Authorization is enforced by the service for this session.', parameters:{type:'object',properties:{action:{type:'string'},args:{type:'object',additionalProperties:true}},required:['action'],additionalProperties:false}, async execute(id,p,signal) { if(signal?.aborted) throw new Error('Aborted'); const result=await call(${JSON.stringify(controlDir)},${JSON.stringify(instance)},'control',{id,action:p.action,args:p.args||{}},120000,signal); return {content:[{type:'text',text:JSON.stringify(result)}],details:result}; } });\n}\n`, { mode: 0o600 });
   const bin = join(controlDir, 'bin'); mkdirSync(bin, { recursive: true, mode: 0o700 });
   const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
-  writeFileSync(join(bin, 'iyen'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(SELF)} control ${quote(controlDir)} ${quote(instance)} "$@"\n`, { mode: 0o700 });
+  writeFileSync(join(bin, 'iyen'), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(SELF)} cli ${quote(controlDir)} ${quote(instance)} "$@"\n`, { mode: 0o700 });
   chmodSync(join(bin, 'iyen'), 0o700);
   return extension;
 }
@@ -271,7 +271,8 @@ async function serve(raw) {
     if (action === 'control') {
       const id = params.id || randomUUID(), action = required(params.action, 'control action');
       if (typeof id !== 'string' || !params.args || typeof params.args !== 'object' || Array.isArray(params.args)) throw new Error('Invalid scoped control request');
-      const args = { ...params.args, operationId: params.args.operationId || id };
+      const args = { ...params.args };
+      if (['launch', 'adopt', 'input', 'reply', 'work-start', 'recover', 'reopen', 'approval-respond'].includes(action)) args.operationId ??= id;
       let request = own(durable.controls, id);
       if (request && (request.action !== action || JSON.stringify(request.args) !== JSON.stringify(args))) throw new Error('Control ID reused with different payload');
       if (!request) { request = put(durable.controls, id, { id, action, args }); persist(); }
@@ -312,6 +313,9 @@ async function serve(raw) {
   try {
     const state = await rpc('get_state');
     if (!state.sessionId || !state.sessionFile || !isAbsolute(state.sessionFile)) throw new Error('Pi did not return a persistent session identity');
+    const nativeModel = state.model;
+    if (!nativeModel || (nativeModel.id !== spec.model && `${nativeModel.provider}/${nativeModel.id}` !== spec.model) || state.thinkingLevel !== spec.effort)
+      throw new Error('Upstream Pi selected a different model or thinking level');
     const expectedId = spec.sessionId || prior?.sessionId;
     if (expectedId && state.sessionId !== expectedId) throw new Error('Pi resumed a different session ID');
     if (sessionFile && existsSync(sessionFile) && state.sessionFile !== sessionFile) throw new Error('Pi resumed a different session file');
@@ -359,27 +363,50 @@ async function stdinJson() {
   let text = ''; for await (const chunk of process.stdin) { text += chunk; if (text.length > 16 * 1024 * 1024) throw new Error('Input too large'); }
   return text.trim() ? JSON.parse(text) : {};
 }
-function cliArgs(argv) {
-  if (argv[0]?.startsWith('{')) return JSON.parse(argv[0]);
-  const args = {};
+// Resolve file arguments on the machine where Pi invoked its scoped command.
+function commandFiles(argv) {
+  const files = Object.create(null);
+  let remaining = 1024 * 1024;
   for (let i = 0; i < argv.length; i++) {
-    if (!argv[i].startsWith('--')) throw new Error('Use --name value flags or a JSON object');
-    const key = argv[i].slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    const value = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true;
-    if (key === 'textFile') args.text = readFileSync(required(value, 'text-file'), 'utf8'); else args[key] = value;
+    if (argv[i] === '--') break;
+    const option = /^(--(?:text-file|brief|response-file|handoff-file))(?:=(.*))?$/.exec(argv[i]);
+    if (!option) continue;
+    const path = required(option[2] ?? argv[++i], option[1]);
+    if (Object.hasOwn(files, path)) continue;
+    const fd = openSync(path, 'r');
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.size > remaining) throw new Error('Expected regular command files totaling at most 1 MiB');
+      const bytes = readFileSync(fd);
+      remaining -= bytes.length;
+      if (remaining < 0) throw new Error('Scoped command files exceed 1 MiB');
+      files[path] = bytes.toString('utf8');
+    } finally { closeSync(fd); }
   }
-  return args;
+  return files;
 }
 async function main() {
   const [mode, ...args] = process.argv.slice(2);
+  if (mode === 'verify') {
+    const pkg = upstream(args[0]);
+    const probe = spawnSync(process.execPath, [pkg.executable, '--version'], {encoding:'utf8', timeout:10000});
+    if (probe.status !== 0 || probe.stdout.trim() !== pkg.version) throw new Error('Pi executable version does not match its package');
+    process.stdout.write(JSON.stringify({ version:pkg.version, node:process.version }) + '\n');
+    return;
+  }
   if (mode === 'serve') return serve(JSON.parse(Buffer.from(required(args[0], 'bootstrap'), 'base64url').toString()));
   if (mode === 'call') { const [dir, instance, action] = args; required(dir, 'controlDir'); required(instance, 'instance'); required(action, 'action'); const result = await call(dir, instance, action, await stdinJson()); process.stdout.write(JSON.stringify(result) + '\n'); return; }
-  if (mode === 'control') {
-    const [dir, instance, action, ...flags] = args; required(action, 'action');
-    const payload = flags.length ? cliArgs(flags) : await stdinJson();
-    const result = await call(dir, instance, 'control', { id: payload.operationId || randomUUID(), action, args: payload }, 120_000);
-    process.stdout.write(JSON.stringify(result) + '\n'); return;
+  if (mode === 'cli') {
+    const [dir, instance, ...argv] = args;
+    if (!argv.length) argv.push('help');
+    const { code, result } = await call(dir, instance, 'control', {
+      id: randomUUID(), action: 'cli', args: { argv, files: commandFiles(argv) }
+    }, 120_000);
+    if (!Number.isInteger(code)) throw new Error('Missing scoped command result');
+    process.exitCode = code;
+    if (result !== undefined) process.stdout.write((typeof result === 'string' && !argv.includes('--json') ? result : JSON.stringify(result, null, 2)) + '\n');
+    return;
   }
-  throw new Error('Usage: host.mjs serve BASE64URL | call CONTROL_DIR INSTANCE ACTION | control CONTROL_DIR INSTANCE ACTION [JSON|--flags]');
+  throw new Error('Usage: host.mjs serve BASE64URL | call DIR INSTANCE ACTION | cli DIR INSTANCE COMMAND [ARGS]');
 }
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SELF)) main().catch(error => { process.stderr.write(errorText(error) + '\n'); process.exitCode = 1; });
+if (process.argv[1] === '-' || (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(SELF))) main().catch(error => { process.stderr.write(errorText(error) + '\n'); process.exitCode = 1; });
