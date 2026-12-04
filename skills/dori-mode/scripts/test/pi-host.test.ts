@@ -41,6 +41,11 @@ function handle(r){
  if(r.type==='abort'){busy=false;send({type:'agent_settled',aborted:true});return ok();}
  if(r.type==='extension_ui_response'){fs.writeFileSync(path.join(agent,'approval.json'),JSON.stringify(r));return;}
  if(r.type==='prompt'){
+  if(busy && r.streamingBehavior==='steer'){
+    ok({disposition:'queued'});
+    setTimeout(()=>fs.appendFileSync(sessionFile,JSON.stringify({type:'message',id:'user-'+(++count),message:{role:'user',content:r.message}})+'\\n'),250);
+    return;
+  }
   if(r.message==='NO_RECEIPT')return send({id:r.id,type:'response',command:'prompt',success:false,error:'Injected acceptance uncertainty'});
   fs.mkdirSync(path.dirname(sessionFile),{recursive:true});
   if(!fs.existsSync(sessionFile))fs.writeFileSync(sessionFile,JSON.stringify({type:'session',id:sessionId,cwd:process.cwd()})+'\\n');
@@ -150,6 +155,17 @@ test('subprocess host relays native dialogs, scoped extension tools, CLI and hc 
   await f.call('hold'); await f.call('release'); f.stdin('human terminal task');
   await until(() => f.output().includes('pi-entry:native-session:user-3'));
   f.stdin('/hold'); await until(async () => (await f.call('inspect')).held); await f.stop();
+});
+
+test('owner steering receives proof only after the queued native entry is written', async () => {
+  const f = fixture(); await f.start();
+  await f.call('input', {operationId:'work', text:'working'});
+  expect(await f.call('inspect')).toMatchObject({inputReady:false, steerReady:true});
+  expect(await f.call('input', {operationId:'correction', text:'new direction', steer:true})).toEqual({});
+  const receipt = await until(async () => (await f.call('operation', {operationId:'correction',text:'new direction'})).turnId);
+  expect(receipt).toBe('pi-entry:native-session:user-2');
+  expect((await f.call('input',{operationId:'correction',text:'new direction',steer:true})).turnId).toBe(receipt);
+  await f.stop();
 });
 
 test('failed turn observations use the native JSONL parent chain and redact provider details', async () => {

@@ -244,6 +244,7 @@ async function serve(raw) {
   function snapshot() {
     pruneApprovals();
     return { ...identity, threadId: identity.sessionId, state: stopping ? 'stopped' : failed ? 'failed' : approvals.size ? 'waiting_approval' : running ? 'running' : 'idle',
+      steerReady: running && !durable.held && !failed && !approvals.size && !stopping && !Object.values(durable.operations).some(op => !op.entryId),
       activeTurnId, goal: null, held: durable.held, inputReady: !durable.held && !failed && !running && !approvals.size && !stopping };
   }
   async function input(params) {
@@ -253,10 +254,12 @@ async function serve(raw) {
       throw new Error('Input outcome unknown; operation will not be replayed');
     }
     await refresh();
-    if (!snapshot().inputReady) throw new Error('Pi runtime is held, busy, failed or awaiting approval');
-    if (Object.entries(durable.operations).some(([id]) => !reconcile(id).turnId)) throw new Error('An unresolved input prevents further dispatch');
+    const canSteer = params.steer === true && snapshot().steerReady;
+    if (!snapshot().inputReady && !canSteer) throw new Error('Pi runtime is held, busy, failed or awaiting approval');
+    if (Object.entries(durable.operations).some(([id, op]) => !op.entryId && !reconcile(id).turnId)) throw new Error('An unresolved input prevents further dispatch');
     put(durable.operations, operationId, { text, hash: hash(text), before: entries().map(e => e.id) }); persist();
-    const accepted = await rpc('prompt', { message: text });
+    const accepted = await rpc('prompt', { message: text, ...(canSteer ? {streamingBehavior:'steer'} : {}) });
+    if (canSteer && accepted?.disposition === 'queued') return reconcile(operationId, text);
     if (accepted?.disposition && accepted.disposition !== 'started') throw new Error('Pi prompt did not start a user turn; inspect operation before recovery');
     const deadline = Date.now() + TIMEOUT;
     do {

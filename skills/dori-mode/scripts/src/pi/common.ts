@@ -92,7 +92,8 @@ export const deliverPiMail = async (ctx: PiContext, id: string): Promise<any> =>
   if (row.state === "unknown" || row.state === "sending") return reconcile(ctx, row, target);
   if (row.state === "abandoned" || row.abandonment) throw new Error("Abandoned input cannot be replayed");
   const snap = await inspectPiTarget(ctx, lane);
-  if (lane.dispatchBlocked || lane.runtime?.held || snap.held || snap.inputReady === false || !["idle", "running"].includes(snap.state)) return { queued: true, operationId: id };
+  const steer = row.ownerUser && row.source && lane.role === "lead" && snap.steerReady && ctx.cfg.common.ingress.some(i => i.id === row!.source && i.owners.includes(row!.ownerUser!));
+  if (lane.dispatchBlocked || lane.runtime?.held || snap.held || (snap.inputReady === false && !steer) || !["idle", "running"].includes(snap.state)) return { queued: true, operationId: id };
   const current = await currentTarget(ctx, target, epoch);
   if (current.dispatchBlocked || current.runtime?.held) return { queued: true, operationId: id };
   try {

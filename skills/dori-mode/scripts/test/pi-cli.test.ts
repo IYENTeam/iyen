@@ -55,7 +55,7 @@ test("every public service command forwards its legacy action and payload, inclu
       ...["list", "show", "render"].map(c => [["worklog", c, "--request-id", "req"], `worklog-${c}`, { requestId: "req" }] as [string[], string, any]),
       [["checkpoint", "record", "lane", "--stage", "S", "--evidence", "E", "--next-action", "N", "--event-id", "e"], "checkpoint-record", { key: "lane", stage: "S", evidence: "E", nextAction: "N", eventId: "e" }], [["checkpoint", "list", "lane"], "checkpoint-list", { key: "lane" }],
       [["lesson", "add", "lane", "--text-file", text, "--evidence", "E", "--event-id", "e"], "lesson-add", { key: "lane", text: "fixture text", evidence: "E", eventId: "e" }], [["lesson", "list", "--repository", dir], "lesson-list", { repository: dir }],
-      
+
     ];
     for (const [args, action, expected] of rows) {
       const f = fixture(); expect(await runPiCli([...args, "--json"], f.deps, {})).toBe(0); expect(f.calls).toHaveLength(1); expect(f.calls[0]!.action).toBe(action);

@@ -61,10 +61,12 @@ export function createPiContext(cfg: PiConfig): PiContext {
       return { turnId: receipt.turnId };
     }
     const delivered = await inbox.deliver(operationId, async () => {
-      const status = await callPi<RuntimeSnapshot>(target, "inspect");
-      if (!["idle","running"].includes(status.state) || status.held || status.inputReady === false) throw new DeliveryDeferred("Pi session is waiting for input or approval");
+      const status = await callPi<RuntimeSnapshot & {steerReady?: boolean}>(target, "inspect");
+      const steer = Boolean(mail.ownerUser && mail.source && lane.role === "lead" && status.steerReady && cfg.common.ingress.some(i => i.id === mail.source && i.owners.includes(mail.ownerUser!)));
+      if (!["idle","running"].includes(status.state) || status.held || (status.inputReady === false && !steer)) throw new DeliveryDeferred("Pi session is waiting for input or approval");
       await verify();
-      const result = await callPi(target, "input", { text, operationId });
+      if (steer) inbox.mark(mail.id, { metadata: { ...(mail.metadata as object), piSteering: true } });
+      const result = await callPi(target, "input", { text, operationId, ...(steer ? {steer:true} : {}) });
       await verify();
       if (typeof result?.turnId !== "string" || !result.turnId) throw new Error("Pi input has no durable receipt");
       return { turnId: result.turnId };

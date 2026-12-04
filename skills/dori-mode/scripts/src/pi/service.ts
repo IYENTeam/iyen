@@ -184,7 +184,8 @@ export class PiService {
         }
       }
       for (const row of ctx.inbox.list()) {
-        if (row.state !== "queued" || !row.attachmentInstance || row.target === "owner-control") continue;
+        const reconcileSteering = row.state === "unknown" && (row.metadata as any)?.piSteering;
+        if ((!reconcileSteering && row.state !== "queued") || !row.attachmentInstance || row.target === "owner-control") continue;
         await phase(`input:${row.id}`, () => deliverPiMail(ctx, row.id));
       }
       if (errors.length) throw new Error(`Pi monitor incomplete: ${errors.join(", ")}`);
