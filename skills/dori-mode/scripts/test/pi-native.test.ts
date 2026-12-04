@@ -90,21 +90,22 @@ describe("official native Pi extension contract", () => {
   });
   test("scoped control round trips exact IDs, is idempotent and rejects conflicting completion", async () => {
     const pending = runtime.dispatch("control", { id: "ctl-1", action: "status", args: {} });
-    const taken = await runtime.dispatch("take-control"); expect(taken[0]).toMatchObject({ id: "ctl-1", action: "status", args: { operationId: "ctl-1" } });
-    expect(taken[0].expiresAt).toBeGreaterThan(Date.now());
+    const taken = await runtime.dispatch("take-control"); expect(taken[0]).toMatchObject({ id: "ctl-1", action: "status", args: {} });
+    expect(await runtime.dispatch("claim-control", {id:"ctl-1"})).toEqual({claimed:true});
     expect(await runtime.dispatch("finish-control", { id: "ctl-1", result: { ok: true } })).toEqual({ acknowledged: true });
     expect(await pending).toEqual({ ok: true });
     expect(await runtime.dispatch("finish-control", { id: "ctl-1", result: { ok: true } })).toEqual({ acknowledged: true });
-    await expect(runtime.dispatch("finish-control", { id: "ctl-1", result: false })).rejects.toThrow("conflicting");
+    await expect(runtime.dispatch("finish-control", { id: "ctl-1", result: false })).rejects.toThrow("conflict");
   });
-  test("expired controls cannot be completed or redelivered", async () => {
-    const realNow = Date.now, pending = runtime.dispatch("control", { id: "expired", action: "status", args: {} });
-    try {
-      Date.now = () => realNow() + 120_000;
-      expect(await runtime.dispatch("take-control")).toEqual([]);
-      await expect(runtime.dispatch("finish-control", { id: "expired", result: true })).rejects.toThrow("Expired");
-    } finally { Date.now = realNow; }
+  test("a transfer invalidates pending control requests and old service authority", async () => {
+    const first = { serviceId: "first", attachment: "one", token: "first-epoch" };
+    const next = { serviceId: "next", attachment: "two", token: "next-epoch" };
+    await runtime.dispatch("bind-service", {binding:first});
+    const pending = runtime.dispatch("control", {id:"stale", action:"status", args:{}, _serviceBinding:first});
+    await runtime.dispatch("bind-service", {binding:next});
     await expect(pending).rejects.toThrow("expired");
+    await expect(runtime.dispatch("hold", {_serviceBinding:first})).rejects.toThrow("expired");
+    expect(await runtime.dispatch("take-control", {_serviceBinding:next})).toEqual([]);
   });
   test("boot and expiry fences reject stale host spool requests", async () => {
     const manifest = JSON.parse(readFileSync(join(spec.controlDir, "host.json"), "utf8"));

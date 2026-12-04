@@ -11,10 +11,11 @@ import assert from "node:assert/strict";
 const root=ROOT,dir=process.argv[3],scenario=process.argv[2];
 let sends=0,controls=0,hooks=0,answers=0,controlFail=false,hookFail=false,unavailable=false,wrong=false;
 const native=new Map(),failures=new Map(),requests=new Map();
-mock.module(root+"pi/transport.ts",()=>({callPi:async(t,a,v)=>{
+mock.module(root+"pi/transport.ts",()=>({withPiServiceCalls:(_hook,effect)=>effect(),callPi:async(t,a,v)=>{
  if(unavailable&&t.key==="worker")throw Error("disconnected");
  if(a==="inspect")return {...t,instance:wrong?"wrong":t.instance,threadId:t.sessionId,state:failures.has(t.key)?"failed":"idle",held:false,inputReady:!failures.has(t.key)};
  if(a==="failures")return failures.get(t.key)||[];
+ if(a==="claim-control")return {claimed:true};
  if(a==="take-control")return requests.get(t.key)||[];
  if(a==="finish-control"){requests.set(t.key,[]);return {};}
  if(a==="operation")return native.get(v.operationId)||{};
