@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Installs the Iyen and dori-mode skills and the `dori` and `iyen` CLIs.
-# Usage: curl -fsSL https://raw.githubusercontent.com/sisyphuslabs/omo-dori-mode-experimental/main/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/changeroa/iyen/main/install.sh | bash
 # Needs: git, bun 1.3+, Python 3, Node.js, native Pi, hc. Optional env: DORI_SRC (clone dir), SKILLS_DIR (skill links), IYEN_PI_CONFIG (Pi installation).
 set -euo pipefail
 
-repo="https://github.com/sisyphuslabs/omo-dori-mode-experimental.git"
+repo="https://github.com/changeroa/iyen.git"
 src="${DORI_SRC:-$HOME/.dori/src}"
 skills="${SKILLS_DIR:-$HOME/.agents/skills}"
 
@@ -18,7 +18,7 @@ pi_binary="${IYEN_PI_BINARY:-$(command -v pi || true)}"
 case "$pi_binary" in /*) ;; *) echo "IYEN_PI_BINARY must be an absolute executable path" >&2; exit 1 ;; esac
 node_binary="$(command -v node)"
 
-if [ -d "$src/.git" ]; then git -C "$src" pull --ff-only --quiet; else git clone --quiet --depth 1 "$repo" "$src"; fi
+if [ -e "$src/.git" ]; then git -C "$src" pull --ff-only --quiet; else git clone --quiet --depth 1 "$repo" "$src"; fi
 
 mkdir -p "$skills"
 for skill in dori-mode iyen; do
@@ -38,7 +38,6 @@ if [ ! -f "$config" ]; then
 fi
 chmod +x "$src/skills/dori-mode/scripts/src/iyen.ts"
 
-echo "Installed. Skills: $skills/iyen, $skills/dori-mode  CLI: iyen (Pi), dori (legacy)  Pi config: $config"
+echo "Installed. Skills: $skills/iyen, $skills/dori-mode  CLI: iyen (Pi), dori (Pi compatibility alias)  Pi config: $config"
 echo "Next: configure $config; run iyen doctor and iyen serve, then iyen pi --model MODEL --effort LEVEL [--on MACHINE --cwd DIR]."
 echo "Pi watchdog: iyen watchdog status; iyen watchdog once."
-echo "Legacy launchers remain available: iyen codex and iyen omp use isolated profiles in ${XDG_CONFIG_HOME:-$HOME/.config}/iyen/launchers.json."

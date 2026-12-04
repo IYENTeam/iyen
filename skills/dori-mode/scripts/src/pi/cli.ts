@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import type { PiConfig } from "./types.ts";
 
 export type PiCliDeps = {
+  readText: (path: string) => Promise<string>;
   loadConfig: () => Promise<PiConfig>;
   call: (cfg: PiConfig, action: string, args?: any) => Promise<any>;
   serve: (cfg: PiConfig) => Promise<unknown>;
@@ -10,16 +11,20 @@ export type PiCliDeps = {
   output: (value: unknown, json?: boolean) => void;
 };
 const defaults: PiCliDeps = {
+  readText: path => Bun.file(path).text(),
   loadConfig: async () => (await import("./config.ts")).loadPiConfig(),
   call: async (cfg, action, args) => (await import("./client.ts")).piClient(cfg, action, args),
   serve: async cfg => (await import("./service.ts")).servePi(cfg),
   doctor: async cfg => (await import("./config.ts")).piDoctor(cfg),
   local: async (command, cfg, key, rest, opt, values) => {
     if (command === "paths") return { config_path: (await import("./config.ts")).piConfigPath(), state_dir: cfg.common.stateDir, persona_dir: cfg.common.personaDir, local: cfg.local, machines: cfg.machines };
-    if (command === "watchdog") return (await import("./config.ts")).handlePiWatchdog(cfg, key ?? "install", Boolean(values.apply));
+    if (command === "watchdog") {
+      if (key === "install") return (await import("./config.ts")).handlePiWatchdog(cfg, key, Boolean(values.apply));
+      return (await import("./maintenance.ts")).piWatchdog(cfg, key ?? "once");
+    }
     if (command === "migrate") {
-      if (values.apply) throw new Error("Legacy migration is read-only; preserve the old store and configure a separate Pi installation");
-      return (await import("../migrate.ts")).migrate(false);
+      const handoff = opt("handoff-file");
+      return (await import("./maintenance.ts")).piMigrate(cfg, Boolean(values.apply), handoff ? await Bun.file(handoff).json() : undefined);
     }
     return (await import("../utilities.ts")).utilities(command, key, rest, cfg.common, opt);
   },
@@ -135,13 +140,12 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
   if (command === "watchdog") {
     const mode = flags.positionals[0] ?? "once";
     if (!["once", "loop", "status", "install"].includes(mode)) throw new Error("watchdog once|loop|status|install required");
-    if (mode === "install") output(await deps.local("watchdog", config, mode, rest, opt, values));
-    else output(await call("watchdog", { mode, apply: Boolean(values.apply) }));
+    output(await deps.local("watchdog", config, mode, rest, opt, values));
     return 0;
   }
   if (["paths", "migrate"].includes(command)) { output(await deps.local(command, config, key, rest, opt, values)); return 0; }
   if (!scopedInvocation && ["heavy", "send", "presence", "transcribe", "inbound"].includes(command)) { await deps.local(command, config, key, rest, opt, values); return Number(process.exitCode ?? 0); }
-  const text = opt("text-file") ? await Bun.file(need("text-file")).text() : opt("text");
+  const text = opt("text-file") ? await deps.readText(need("text-file")) : opt("text");
   const operationId = opt("operation-id") ?? crypto.randomUUID();
   const leadIdentity = () => ({ threadId: opt("thread-id"), pane: opt("pane"), cwd: opt("cwd"), sessionFile: opt("session-file"), terminalId: opt("terminal-id"), address: opt("address"), sessionId: opt("session-id"), instance: opt("instance"), on: opt("on") });
   let result: any;
@@ -179,26 +183,26 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
       else throw new Error("usage: iyen work start --title T | stop ID | similar [--title T] [--tag TAG ...]");
       break;
     case "launch": case "adopt":
-      result = await call(command, { key, title: need("title"), brief: need("brief"), done: need("done"), thread: opt("thread"), cwd: opt("cwd"), on: opt("on"), model: opt("model"), effort: opt("effort"), worktree: Boolean(values.worktree), operationId, pane: opt("pane"), address: opt("address"), sessionId: opt("session-id"), threadId: opt("thread-id"), transferConfirmed: Boolean(values["transfer-confirmed"]) }); break;
+      result = await call(command, { key, title: need("title"), brief: need("brief"), ...(scopedInvocation ? {briefText: await deps.readText(need("brief"))} : {}), done: need("done"), thread: opt("thread"), cwd: opt("cwd"), on: opt("on"), model: opt("model"), effort: opt("effort"), worktree: Boolean(values.worktree), operationId, pane: opt("pane"), address: opt("address"), sessionId: opt("session-id"), threadId: opt("thread-id"), transferConfirmed: Boolean(values["transfer-confirmed"]) }); break;
     case "input": case "reply": result = await call(command, { key, text, thread: opt("thread"), operationId }); break;
     case "input-status": result = await call(command, { key, text, operationId: need("operation-id") }); break;
     case "report": result = await call(command, { key, text, kind: need("kind"), eventId: need("event-id") }); break;
     case "claim-done": result = await call(command, { key, evidence: need("evidence") }); break;
     case "object-done": result = await call(command, { key, reasons: values.reason }); break;
     case "pause": case "close": case "resume": result = await call(command, { key, note: opt("note") }); break;
-    case "reopen": case "recover": result = await call(command, { key, text, operationId, threadId: opt("thread-id"), newSession: Boolean(values["new-session"]), handoff: opt("handoff-file") ? await Bun.file(need("handoff-file")).text() : undefined }); break;
+    case "reopen": case "recover": result = await call(command, { key, text, operationId, threadId: opt("thread-id"), newSession: Boolean(values["new-session"]), handoff: opt("handoff-file") ? await deps.readText(need("handoff-file")) : undefined }); break;
     case "retire": result = await call(command, { key, operationId: need("operation-id"), evidence: need("evidence"), expectedInstance: need("expected-instance"), expectedGeneration: Number(need("expected-generation")), ...(opt("expected-terminal-id") ? { expectedTerminalId: opt("expected-terminal-id") } : {}) }); break;
     case "health": result = await call("health", {}); break;
     case "status": case "can-launch": result = await call(command, { key }); break;
     case "sync": result = await call(command, { write: Boolean(values.write) }); break;
     case "approval":
-      result = key === "list" ? await call("approval-list") : key === "respond" ? await call("approval-respond", { id: flags.positionals[1], response: await Bun.file(need("response-file")).json(), operationId: opt("operation-id"), sourceMessageId: opt("source-message-id") }) : (() => { throw new Error("approval list|respond required"); })(); break;
+      result = key === "list" ? await call("approval-list") : key === "respond" ? await call("approval-respond", { id: flags.positionals[1], response: JSON.parse(await deps.readText(need("response-file"))), operationId: opt("operation-id"), sourceMessageId: opt("source-message-id") }) : (() => { throw new Error("approval list|respond required"); })(); break;
     case "mail":
       result = key === "list" ? await call("mail-list") :
         key === "resolve" ? await call("mail-resolve", { id: flags.positionals[1], box: need("box"), state: need("state"), evidence: need("evidence") }) :
         (() => { throw new Error("mail list|resolve required"); })(); break;
     case "watch": case "freshness": case "dead-panes": case "guard":
-      result = await call("status"); break;
+      result = await call(command); break;
     default: throw new Error(`Unknown command ${command}`);
   }
   output(result);

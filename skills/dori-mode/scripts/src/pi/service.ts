@@ -15,6 +15,24 @@ import { handleLead, restoreLead } from "./lead.ts";
 import { callPi } from "./transport.ts";
 import type { PiCaller, PiConfig, PiContext } from "./types.ts";
 
+// Expand scoped command arguments with the same parser as the operator CLI.
+// File-backed arguments were captured by the caller on its own machine.
+async function scopedCli(ctx: PiContext, payload: any, caller: PiCaller, send: (action: string,args: any) => Promise<any>) {
+  const { runPiCli } = await import("./cli.ts");
+  if (!Array.isArray(payload.argv) || !payload.argv.length || !payload.argv.every((v: unknown) => typeof v === "string")) throw new Error("Expected scoped command arguments");
+  let result: unknown;
+  const code = await runPiCli(payload.argv, {
+    loadConfig: async () => ctx.cfg,
+    call: async (_cfg,action,args) => send(action,args ?? {}),
+    readText: async path => {
+      if (!payload.files || !Object.hasOwn(payload.files,path) || typeof payload.files[path] !== "string") throw new Error("Missing file from Pi host");
+      return payload.files[path];
+    },
+    output: v => { result = v; },
+  }, { IYEN_PI_LANE_KEY: caller.key });
+  return { code, result };
+}
+
 const laneActions = new Set(["launch","adopt","pause","resume","close","claim-done","object-done","retire","recover","reopen"]);
 const laneControls = new Set(["report","status","claim-done","checkpoint-record","checkpoint-list","lesson-add","lesson-list"]);
 const leadControls = new Set([
@@ -33,11 +51,12 @@ export class PiService {
     return this.queue.run("state", () => this.dispatch(action, args, caller));
   }
 
-  private async dispatch(action: string, args: Record<string, any>, caller: PiCaller) {
+  private async dispatch(action: string, args: Record<string, any>, caller: PiCaller): Promise<any> {
     if (typeof action !== "string" || !args || typeof args !== "object" || Array.isArray(args)) throw new Error("Invalid Iyen request");
     if (caller.role !== "admin") {
       const lane = caller.key && await this.ctx.registry.read(caller.key);
       if (!lane || !lane.pi || !lane.runtime || lane.runtime.hostInstanceId !== caller.instance || lane.runtime.state === "stopped" || statusOf(lane) === "closed" || lane.piLead?.detachedAt) throw new Error("Pi session capability expired");
+      if (action === "cli") return scopedCli(this.ctx, args, caller, (name, data) => this.dispatch(name, data, caller));
       if (caller.role === "lane") {
         if (!laneControls.has(action) || (args.key ?? caller.key) !== caller.key || lane.role === "lead") throw new Error("Command is outside this lane");
         args = { ...args, key: caller.key };
@@ -104,7 +123,7 @@ export async function servePi(cfg: PiConfig) {
     const expected = Buffer.from("Bearer " + readJson<{token:string}>(control).token);
     const socket = piSocket(dir);
     const service = new PiService(createPiContext(cfg));
-    await restoreLead(service.ctx);
+    await restoreLead(service.ctx).catch(error => console.error("Pi lead held:", error.message));
     if (existsSync(socket)) unlinkSync(socket);
     const server = Bun.serve({
       unix:socket, maxRequestBodySize:1024*1024,

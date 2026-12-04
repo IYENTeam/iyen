@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { existsSync } from "node:fs";
 import { Registry, statusOf, type Lane } from "../registry.ts";
 import { DeliveryDeferred, Mailbox, postHook } from "../mailbox.ts";
@@ -32,29 +33,39 @@ export function createPiContext(cfg: PiConfig): PiContext {
   const inbox = new Mailbox(dir, "inbox"), outbox = new Mailbox(dir, "outbox"), operations = new Mailbox(dir, "operations");
   async function bound(key: string) {
     const lane = await registry.read(key);
-    if (!lane?.pi || lane.runtime?.kind !== "pi" || lane.pi.sessionId !== lane.runtime.threadId || statusOf(lane) === "closed") {
+    if (!lane?.pi || lane.runtime?.kind !== "pi" || lane.piLead?.detachedAt || lane.runtime.state === "stopped" || lane.retirement || lane.pi.sessionId !== lane.runtime.threadId || statusOf(lane) === "closed") {
       throw new DeliveryDeferred(`No open Pi session for ${key}`);
     }
-    return { lane, target: lane.pi, epoch: lane.runtime.hostInstanceId };
+    return { lane, target: lane.pi, epoch: lane.runtime.hostInstanceId, generation: lane.runtime.generation };
   }
 
   const input: PiContext["input"] = async (key, text, operationId) => {
     if (!text || !operationId) throw new Error("Input requires text and operationId");
-    const { lane, target, epoch } = await bound(key);
-    const mail = inbox.put({ id: operationId, target: key, text, thread: lane.thread, state: "queued", attachmentInstance: epoch, at: new Date().toISOString() });
+    const { lane, target, epoch, generation } = await bound(key);
+    const provenance = { piTarget: target, piGeneration: generation };
+    const verify = async () => {
+      const current = await bound(key);
+      if (current.epoch !== epoch || current.generation !== generation || !isDeepStrictEqual(current.target,target)) throw new Error("Session changed during input");
+    };
+    const mail = inbox.put({ id: operationId, target: key, text, thread: lane.thread, state: "queued", attachmentInstance: epoch, metadata: provenance, at: new Date().toISOString() });
+    const metadata = mail.metadata as Partial<typeof provenance> | undefined;
+    if (metadata?.piGeneration !== generation || !isDeepStrictEqual(metadata?.piTarget,target)) throw new DeliveryDeferred("Input session provenance changed");
     if (mail.attachmentInstance !== epoch || lane.piLead?.excludedInboxIds?.includes(mail.id)) throw new DeliveryDeferred("Input belongs to a different Pi attachment");
     if (mail.state === "sent" && mail.turnId) return { turnId: mail.turnId };
     if (lane.dispatchBlocked || lane.runtime?.held) throw new DeliveryDeferred("Pi session input is held");
     if (mail.state === "unknown") {
       const receipt = await callPi(target, "operation", { operationId, text });
       if (!receipt?.turnId) throw new Error("Input outcome unknown; a matching session receipt is required");
+      await verify();
       inbox.mark(mail.id, { state: "sent", turnId: receipt.turnId });
       return { turnId: receipt.turnId };
     }
     const delivered = await inbox.deliver(operationId, async () => {
       const status = await callPi<RuntimeSnapshot>(target, "inspect");
-      if (!["idle","running"].includes(status.state) || status.held) throw new DeliveryDeferred("Pi session is waiting for input or approval");
+      if (!["idle","running"].includes(status.state) || status.held || status.inputReady === false) throw new DeliveryDeferred("Pi session is waiting for input or approval");
+      await verify();
       const result = await callPi(target, "input", { text, operationId });
+      await verify();
       if (typeof result?.turnId !== "string" || !result.turnId) throw new Error("Pi input has no durable receipt");
       return { turnId: result.turnId };
     });
@@ -93,8 +104,8 @@ export function createPiContext(cfg: PiConfig): PiContext {
       } } : undefined,
       post: (id,hook,values) => postHook(outbox, run, id, hook, values),
       queueInput: async (key,text,id) => {
-        const { epoch } = await bound(key);
-        inbox.put({ id, target: key, text, state: "queued", attachmentInstance: epoch, at: new Date().toISOString() });
+        const { epoch, generation, target } = await bound(key);
+        inbox.put({ metadata: { piTarget: target, piGeneration: generation }, id, target: key, text, state: "queued", attachmentInstance: epoch, at: new Date().toISOString() });
       },
     };
   };
