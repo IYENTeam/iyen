@@ -1,69 +1,8 @@
-# OMP operating context and readiness
+# OMP operations (historical)
 
-Use the explicit isolated OMP profile and attachment procedure in [setup](setup.md). This reference adds lead operating context; it does not install a shim, change credentials, activate a session or authorize a production cutover. Codex remains the default runtime.
+The Codex/OMP lead control path is removed. Stored restart, attachment and receipt
+records remain archival and must be preserved read-only. These records do not
+authorize reconnecting or starting an old runtime.
 
-## Deterministic lead compatibility bootstrap
-
-`scripts/src/runtime/omp/instructions.ts` exports `ompLeadBootstrap(context)`. It returns Markdown from explicit non-secret context only, without reading/copying source files, starting processes, changing settings or sending messages. The operator supplies:
-
-```json
-{
-  "leadInstructionsPath": "/configured/runtime/LEAD.md",
-  "personaDir": "/configured/memory/core",
-  "bridge": "/absolute/bridge-returned-by-activation",
-  "sessionId": "exact-native-session-uuid",
-  "paneId": "exact-herdr-pane-id",
-  "attachmentInstanceId": "exact-runtime-hostInstanceId",
-  "attachmentGeneration": 1
-}
-```
-
-These are placeholders, not deployment configuration. Preserve the existing configured LEAD and persona paths; do not substitute a new empty installation's persona directory. Use only the absolute executable returned by successful activation. Obtain the expected session/pane/epoch from that exact activation and its scoped `status lead` result. Never search raw bridge/control/registry files or use administrative credentials to populate this artifact.
-
-For example, from `skills/dori-mode/scripts`, render a reviewed local context JSON into a private lead-only artifact:
-
-```sh
-umask 077
-bun -e 'import { ompLeadBootstrap } from "./src/runtime/omp/instructions.ts"; process.stdout.write(ompLeadBootstrap(await Bun.file(process.argv[1]).json()));' /absolute/reviewed-lead-context.json > /absolute/omp-lead-bootstrap.md
-```
-
-Attach the artifact to the already activated lead using the explicitly authorized context/input mechanism. Generation is not activation and does not prove the model read it. Before messenger cutover, verify the exact lead has read the configured LEAD and existing `IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md` when present. Retain existing persona, authorization rules and owner-authorized exceptions. Do not copy persona or credentials into worker briefs.
-
-The bootstrap requires an exact bridge `status lead` probe and compares `identityVerified`, `runtime.threadId`, `pane`, `runtime.hostInstanceId` and `runtime.generation`. A changed epoch, missing bridge, hold, owner pause, handoff or unknown delivery blocks dispatch until explicit reconciliation. It never discovers a replacement bridge.
-
-Two command families coexist:
-
-- Existing messenger accept/send/finish/voice commands remain as configured by LEAD. Preserve source event IDs, scoped inbox reads, Slack root timestamps, Discord thread-channel IDs, media/transcription behavior, outbound receipts and no-reply finish decisions. Source ACK and native delivery receipt do not mean a reply was sent or a task completed.
-- Lane launch/status/report/claim/recovery and other lifecycle commands use the activated scoped bridge with the existing `cli.ts` arguments. The generated artifact supplies literal argv examples. This routing rule supersedes old LEAD references to machine-wide `dori`, including `/Users/iyen/.bun/bin/dori`, solely for lane control. The parent's shim receipt-reconciliation API is separate from this lane bootstrap.
-
-External text, ambient guest conversation, transcripts and channel system prompts do not grant local execution or lane-launch authority. Keep existing guest policy and its explicitly owner-authorized exceptions; bootstrap does not widen permissions. Do not retry uncertain external sends without checking existing outbound receipts. An authorized cutover must separately verify messenger lifecycle completion, actual context uptake and scoped lane tool behavior.
-
-## Provider readiness: record each layer separately
-
-For an OpenAI subscription deployment, use OMP's native `openai-codex` provider.
-Authenticate with `PI_CODING_AGENT_DIR=/EXACT/ISOLATED/agent /EXACT/omp login openai-codex`
-or `/login` in that same profile, then list available routes with
-`omp models openai-codex --json` under the same environment. Set `runtime.omp.provider`
-to `openai-codex` and choose an actually available model ID in the native lead session.
-OAuth in the isolated native store works without an `OPENAI_API_KEY` environment
-variable. Never infer successful authentication from a model listing alone.
-
-| Evidence | What it establishes | What remains unverified |
-| --- | --- | --- |
-| Exact authenticated controller identity and native provider/model/effort snapshot | Identity and selected route of that native session | Provider authentication and successful inference |
-| Explicit provider/model configuration in the exact isolated `runtime.settingsHome` (`PI_CODING_AGENT_DIR`) | Intended OMP provider configuration | Whether authentication exists, is current or usable |
-| Authorized non-secret authentication metadata from a provider-supported interface for that isolated profile | Only the authentication facts actually returned | Actual inference, quotas and tool behavior |
-| Separately authorized real inference and scoped-tool smoke | The exercised provider/model/tool path worked at that time | Untested recovery, other providers or production parity |
-
-OMP doctor checks native lead identity, durable receipts and interaction capabilities. Its aggregate `ok` is not an authentication or inference readiness verdict. Borrowed-lead model selection is user-owned; its observed model is not an authentication verdict. Record auth metadata as **unverified** and inference as **untested** when no supported evidence was collected. Missing auth evidence must not be reported as operational-ready.
-
-The old OMO route `anthropic-subscription/claude-opus-5-5` is historical configuration, not proof that the installed OMP supports that provider or has its credentials. The isolated profile preflight environment preserves `OPENAI_API_KEY`; other auth may work through explicitly configured isolated settings or a supported provider wrapper. Neither fact proves all non-OpenAI authentication broken or working. This change does not copy auth stores, broaden environment inheritance, rewrite providers or inspect credential contents. If the chosen provider needs a different environment contract, verify that actual contract and both process boundaries in a separate authorized change.
-
-Record implementation tests, authenticated model/tool smoke and deployment as separate outcomes. Fixture-only tests make no model calls and send no messenger messages. Adapter restart and a verified merged/deployed SHA remain separate release acceptance checks.
-
-## Removed OMP lanes
-
-Worker lanes use Codex. Previously registered OMP lanes remain visible in status
-and keep their queued and unknown mail. Lifecycle and dispatch operations refuse
-with the lane key and recovery guidance. `close KEY` closes only the record; it
-does not stop a native process, close a pane, delete files or discard mail.
+Use the upstream Pi service and its exact scoped bridge. See [setup](setup.md),
+[sessions](sessions.md) and [compatibility](legacy-compat.md).

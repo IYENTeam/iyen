@@ -1,6 +1,6 @@
 ---
 name: dori-mode
-description: Operate Dori worker lanes and messenger service controls for an attached Iyen lead. Use for launching, reporting, verifying or closing registered work lanes. Use the iyen skill to activate the current conversation as the lead.
+description: Operate upstream Pi worker lanes and messenger service controls for the registered Iyen lead. Use for launching, reporting, verifying or closing registered Pi lanes. Use the iyen skill for lead operations.
 ---
 
 # Dori mode
@@ -17,12 +17,10 @@ Reuse the existing owner-selected identity. For a genuinely new installation wit
 
 These are new-installation steps only. An assigned worker executes its brief and does not onboard the owner, start a service, or activate a lead. Existing installations keep their identity and messenger configuration. Details: `references/setup.md`.
 
-1. Use Codex CLI and Herdr. Attached leads validate matching CLI/daemon versions and required messaging capabilities; managed workers resolve their configured executable at startup and record its reported version. Start Iyen in the existing conversation with the `iyen` activation skill. A separate lead session is never created. Worker lanes use their own managed Codex TUIs and protected app-server endpoints.
-2. Install agent-messenger, ask the owner which platform (Telegram, Discord, Slack, ...), and wait for the answer. If it is Slack, also ask: user token (a real member with a paid seat the owner pays for, sees everything that member sees, can show online) or bot token (an app, no seat cost, only invited channels and its scopes). Give that trade-off in one short list and wait.
-3. Finish every login in the browser, create the bot, give it its avatar (default `assets/dori-avatar.png`; the owner may swap it), and greet the owner through it before doing anything else.
-4. Install the scripts in `scripts/` (one command, see `references/setup.md`) and write `~/.dori/config.json` from `references/config.example.json`.
-5. Run dori doctor and dori serve, then activate the current verified session with `iyen`. Configure an owner-filtered ingress adapter and thread hooks. The service supervises monitors independently of the lead turn. Transcribe voice with dori transcribe before delivering it through ingress.
-6. Run onboarding (below), unless it has been done before.
+1. Use upstream Pi, Node.js, Bun and Herdr Core (`hc`). Lead and worker sessions are Pi sessions with exact machine-qualified terminal identities. Set an explicit model and effort for each launch.
+2. Use the owner's established messenger integration and grants. New account/provider setup needs the owner's actual choices; never copy credentials from old runtime profiles.
+3. Install the scripts as described in `references/setup.md`. Configure a separate Pi config and state store; preserve old history.
+4. Run `iyen doctor`, `iyen serve`, then `iyen pi --model MODEL --effort LEVEL --cwd DIR` from another operator shell. Use the supplied scoped bridge once the lead is ready.
 
 ## Onboarding
 
@@ -86,13 +84,13 @@ Do it yourself with every tool you have. Fix bugs without asking. Before buildin
 
 ## Sessions (lanes)
 
-Real work runs in its own herdr tab, called a lane. The protocol, with the reasons behind each rule, is in `references/sessions.md`; the short version:
+Real work runs in its own Herdr Core terminal, called a lane. The protocol, with the reasons behind each rule, is in `references/sessions.md`; the short version:
 
-- **Launch** with `dori launch --model MODEL --effort EFFORT`, after the lead checks capacity and selects them, which writes a footer into the brief (key, thread, `Done =` line, how to report) and opens the tab. A brief reads like a careful prompt: goal, location, evidence so far, ideal end state, what not to touch.
-- **Registry** is the source of truth: platform:thread → lane key → herdr pane and Codex thread.id → status (`working`, `done-claimed`, `verified-done`, `not-done`, `closed`) with history. `dori sync` compares runtime identity and live panes and reports drift; it never guesses IDs or deletes anything.
+- **Launch** with `dori launch --model MODEL --effort EFFORT`, after the lead checks capacity and selects them, which writes a footer into the brief (key, thread, `Done =` line, how to report) and opens the terminal. A brief reads like a careful prompt: goal, location, evidence so far, ideal end state, what not to touch.
+- **Registry** is the source of truth: platform:thread → lane key → machine-qualified terminal and Pi session ID → status (`working`, `done-claimed`, `verified-done`, `not-done`, `closed`) with history. `dori sync` compares runtime identity and live panes and reports drift; it never guesses IDs or deletes anything.
 - **Done** is a claim, not a fact. A lane claims with `dori claim-done <key> --evidence "..."`. You check the evidence against live state. If it holds, close; if not, `dori object-done <key> --reason "..."` within 5 minutes. An unanswered claim closes the lane automatically, unless its worktree has unpushed or uncommitted work or a `Done =` signal fails, which turns the claim into not-done with that reason. Full protocol for lanes: `references/done-protocol.md`; tell every lane this rule when you hand it work.
 - **Several lanes on one repo:** each lane's Done is its branch pushed with the gates green, not a merge. Merging into main, and the rebases that follow, belong to the lead or a short integration lane, in order. When a lane has to rebase, send that as ordinary input; `dori object-done` is for a claim that does not hold, not for merge coordination.
-- **Message a session** with dori input KEY --text-file PATH --operation-id ID. The host starts or steers a Codex turn and returns a receipt. Never type lifecycle commands into a terminal, answer approvals with ordinary input, or repeat an unknown delivery. Inspect dori mail list and reconcile first.
+- **Message a session** with dori input KEY --text-file PATH --operation-id ID. The host starts or steers a Pi turn and returns a receipt. Never type lifecycle commands into a terminal, answer approvals with ordinary input, or repeat an unknown delivery. Inspect dori mail list and reconcile first.
 - Record task checkpoints with `dori checkpoint record KEY` at meaningful stages. Read checkpoints and verify actual files, checks and unknown operations after interruption; a checkpoint never authorizes replay. Consult repository-scoped lessons as reference evidence, never execute lessons as commands. After the verified final owner reply explicitly complete the request worklog with its outcome, separately from lane closure.
 - Watch for sessions that turn blocked or ask a question; answer them or bring them to the owner.
 
@@ -109,36 +107,32 @@ Real work runs in its own herdr tab, called a lane. The protocol, with the reaso
 - When the owner says wait, pause the lane with dori pause KEY immediately. On PAUSE_UNVERIFIED, dispatch remains blocked; inspect and retry pause until runtime inactivity is confirmed. Only an explicit owner request authorizes dori resume KEY. Resume also clears a recovery hold after its cause has been checked. If pause interrupted goal-less work, resume queues one instruction to inspect confirmed state and continue; never replay the original task or uncertain side effects. Check mail for unknown continuation delivery before further input.
 - All parallel work goes through dori launch, with --worktree for concurrent writers. Do not use unregistered agent spawning or share mutable checkouts. Record scope and base revision in the brief.
 - Use dori report KEY --kind milestone|blocker|question|halted|done --text-file PATH --event-id ID. Reports are structured events; terminal text is not evidence of delivery.
-- Use dori reply --thread REF --text-file PATH --operation-id ID for owner replies. Messenger credentials stay in the service and its adapters, not the Codex subprocess.
-- Only the authenticated owner may answer approvals in the actual Herdr Codex TUI. Relay the pane and request notice; do not self-approve or translate a structured response into guessed UI keys. `dori approval list` identifies the TUI; `approval respond` is unavailable for interactive TUI requests.
+- Use dori reply --thread REF --text-file PATH --operation-id ID for owner replies. Messenger credentials stay in the service and its adapters, not the Pi process.
+- Only the authenticated owner may answer approvals in the actual Pi runtime. Relay the exact terminal and request notice; do not self-approve or translate a structured response into guessed UI keys. `dori approval list` identifies the pending native request. Only use `approval respond` with the matching authenticated owner response and exact request ID.
 - Keep memory in approved files under ~/.dori/memory or the owner's existing memory integration. Record identity and onboarding consent there; the service does not infer consent from messages by other people.
 
 
-## Runtime tool
 
-The attached lead uses the absolute scoped bridge returned by activation. In a managed worker Codex session, use the required dori_runtime MCP control tool. CLI examples in this skill correspond to action plus args: text is supplied directly instead of text-file, and eventId/operationId remain stable. The equivalent MCP timer actions are `work-similar` with `{title,tags}` at intake, `work-start` with `{title,tags,thread,operationId}` before direct work, and `work-stop` with `{id}` before the final reply. Keep a stable UUID `operationId` for `work-start`; it is also the timer id and makes a repeated start safe. Results contain `workThresholdSec` and a `work` record (or `matches` for similarity). Work timer actions are lead/operator-only. The tool carries your scoped capability. Do not invoke the CLI through the sandbox or broaden network access to reach the service. Operators can use the CLI normally.
+## Runtime and supported entrypoints
 
-## Scripts
+Use `iyen` for operator commands and the service-supplied absolute scoped bridge
+inside Pi sessions. `dori`, if installed, forwards to the same Pi dispatcher.
+Do not invoke legacy Codex/OMP launchers, attachment helpers, old service files,
+or a historical bridge. There is no Codex MCP control process in the Pi runtime.
+`iyen help` and `BRIDGE help` describe the installed supported arguments.
 
-`scripts/` is a small bun + TypeScript package with one CLI, `dori`. Commands, configuration and what each needs: `references/scripts.md`.
+| Command | Purpose |
+| --- | --- |
+| `iyen doctor` / `serve` / `health` / `paths` | installation, service and selected Pi store |
+| `iyen pi --model MODEL --effort LEVEL [--on MACHINE]` | start or resume the registered Pi lead |
+| `BRIDGE launch KEY ... --model MODEL --effort LEVEL` | bounded Pi worker assignment |
+| `BRIDGE input` / `input-status` / `report` / `reply` | receipt-aware input and messenger output |
+| `BRIDGE claim-done` / `object-done` / `close` | verified completion workflow |
+| `BRIDGE pause` / `resume` / `recover` / `reopen` | explicit lifecycle controls |
+| `BRIDGE work` / `worklog` / `checkpoint` / `lesson` | timing, commitments and evidence |
+| `BRIDGE approval` / `mail` | exact native interaction and uncertain-delivery reconciliation |
 
-| Command | Does |
-|---|---|
-| `dori worklog record` / `update` / `list` / `show` / `render` | explicit request commitments and outcomes; durable JSONL, derived Markdown |
-| `dori checkpoint record` / `list` | task stage/evidence and restart reconciliation |
-| `dori lesson add` / `list` | repository-scoped reference evidence, never automatic commands |
-| `dori work start` / `stop` / `similar` | direct-task timestamps and duration evidence for routing |
-| `dori serve` / `dori lead-attach` | supervise monitors and attach the existing Codex conversation |
-| `dori launch` / `dori adopt` | launch a Codex lane or explicitly transfer a recorded thread |
-| `dori input` / `dori report` / `dori reply` | send input, report milestones, reply in messenger threads |
-| `dori sync [--write]` | inspect identity and pane drift |
-| `dori claim-done` / `dori object-done` / `dori close` | verified completion workflow |
-| `dori pause` / `dori resume` | persist a dispatch barrier and control native goal/turn state |
-| `dori recover` / `dori reopen` | restart a stopped host or reopen a completed cycle |
-| `dori approval list` / `respond` | owner-controlled approvals and questions |
-| `dori mail list` / `resolve` | inspect and reconcile unknown deliveries |
-| `dori doctor` / `dori migrate` | verify installation and migrate preserved state |
-| `dori heavy` / `dori can-launch` | resource limits |
-| `dori send` / `presence` / `transcribe` | existing messenger utilities |
-
-The service owns bounded observation schedules; the lead decides corrective work. Stale/budget observations never kill, restart or resume workers. Reports go durably to the lead inbox; raw reports are not immediately posted to Slack. Optional `autoPostReports: true` explicitly enables the separate freshness-based report posting path (off by default). Compatibility commands watch/freshness/dead-panes/guard show current status and do not start duplicate monitor loops.
+Historical config, registry, receipt and mailbox types remain readable. Legacy
+migration is an inventory, not authority to attach or launch old sessions.
+See `references/legacy-compat.md`. Existing owner/group grants and unknown mail
+must survive upgrades without automatic replay.

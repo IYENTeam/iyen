@@ -11,8 +11,8 @@ import { Lessons } from "./lessons.ts";
 export type LaunchInput = { key: string; title: string; brief: string; done: string; thread?: string; model?: string; effort?: string; cwd?: string; worktree?: boolean; role?: "lead" | "lane" };
 export class LaunchError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
 export const validateLaunch = async (deps: FlowDeps, input: LaunchInput, requireSelection = true): Promise<void> => {
-  if (deps.config.runtime.kind !== "codex") throw new LaunchError(`Lane ${input.key}: OMP lanes were removed. Configure a Codex runtime to launch lanes; use lead-attach for an OMP lead.`);
-  if (input.key === "lead" || input.role === "lead") throw new LaunchError("Iyen lead must attach to the current session; use lead-attach");
+  if (deps.config.runtime.kind !== "codex") throw new LaunchError(`Lane ${input.key}: This historical lane helper cannot launch that runtime. Use the Pi service for new sessions.`);
+  if (input.key === "lead" || input.role === "lead") throw new LaunchError("Iyen lead is managed by the Pi service; use iyen pi");
   if (!LANE_KEY.test(input.key)) throw new LaunchError("Invalid lane key");
   if (await deps.registry.read(input.key)) throw new LaunchError(`lane ${input.key} already exists`);
   const errors = doneSyntaxErrors(input.done); if (errors.length) throw new LaunchError(`Done line is not checkable: ${errors.join("; ")}`);

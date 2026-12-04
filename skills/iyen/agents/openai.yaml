@@ -1,4 +1,4 @@
 interface:
   display_name: "이연 모드"
-  short_description: "지금 열린 Codex 대화를 이연으로 연결하고 모드를 시작하거나 종료"
-  default_prompt: "$iyen 지금 이 대화에서 이연 모드를 시작해줘."
+  short_description: "upstream Pi 이연 리드와 작업 레인을 운영"
+  default_prompt: "$iyen Pi 이연 리드의 상태를 확인하고 운영해줘."
