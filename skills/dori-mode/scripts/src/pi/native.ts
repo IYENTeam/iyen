@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
-import { machineRun } from "./transport.ts";
+import { leadInstructions, machineRun } from "./transport.ts";
 import type { PiConfig, PiTarget } from "./types.ts";
 
 export type NativePiOptions = { on?: string; cwd: string; model: string; effort: string };
@@ -20,16 +20,17 @@ async function hc(args: string[], timeoutMs: number): Promise<any> {
   try { return JSON.parse(out); } catch { throw Error(`Native Pi hc ${args[0]} returned invalid JSON; outcome unknown`); }
 }
 
-// Encoded deployment data is passed as one argv value; never interpreted by a shell.
+// Private persona and source travel to the selected machine on stdin.
 const DEPLOY = String.raw`
 const fs=require('node:fs'),path=require('node:path');
-const p=JSON.parse(Buffer.from(process.argv[1],'base64url').toString());
+const p=JSON.parse(fs.readFileSync(0,'utf8'));
 const privateDir=name=>{fs.mkdirSync(name,{recursive:true,mode:0o700});const s=fs.lstatSync(name);if(s.isSymbolicLink()||!s.isDirectory()||(s.mode&0o077)||(process.getuid&&s.uid!==process.getuid()))throw Error('Unsafe native Pi directory');return fs.realpathSync(name)};
 const cwd=fs.realpathSync(p.cwd),root=privateDir(p.root),controlDir=path.join(root,p.hash);
 if(fs.existsSync(controlDir))throw Error('Native instance already exists');privateDir(controlDir);
 fs.accessSync(p.binary,fs.constants.X_OK);
 const write=(name,source)=>{const file=path.join(root,name);try{const s=fs.lstatSync(file);if(s.isSymbolicLink()||!s.isFile()||(s.mode&0o077)||(process.getuid&&s.uid!==process.getuid()))throw Error('Unsafe native Pi artifact')}catch(e){if(e.code!=='ENOENT')throw e}const temp=file+'.'+p.instance+'.tmp';fs.writeFileSync(temp,source,{mode:0o600,flag:'wx'});fs.renameSync(temp,file)};
 for(const [name,source] of Object.entries(p.files))write(name,source);
+fs.writeFileSync(path.join(controlDir,'instructions.md'),p.instructions,{mode:0o600,flag:'wx'});
 const bin=path.join(controlDir,'bin');privateDir(bin);
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 fs.writeFileSync(path.join(bin,'iyen'),'#!/bin/sh\nexec '+quote(p.node)+' '+quote(path.join(root,'host.mjs'))+' cli '+quote(controlDir)+' '+quote(p.instance)+' "$@"\n',{mode:0o700,flag:'wx'});
@@ -50,9 +51,9 @@ export async function prepareNativePi(cfg: PiConfig, options: NativePiOptions): 
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 590_000) throw Error("Native Pi startup timeout must be bounded");
   const instance = `native-${randomUUID()}`;
   const files = Object.fromEntries(["host.mjs", "native-launch.mjs", "native-extension.mjs"].map(name => [name, readFileSync(new URL(name, import.meta.url), "utf8")]));
-  const payload = Buffer.from(JSON.stringify({ ...options, root: machine.root, binary: machine.binary, node: machine.node, instance, hash: hash(instance), files })).toString("base64url");
+  const payload = JSON.stringify({ ...options, instructions: leadInstructions(cfg), root: machine.root, binary: machine.binary, node: machine.node, instance, hash: hash(instance), files });
   // Resolve cwd on the selected machine before using it as HC's working directory (e.g. macOS /tmp aliases).
-  const deployed = await machineRun(cfg, on, [machine.node, "-e", DEPLOY, payload], { timeoutMs });
+  const deployed = await machineRun(cfg, on, [machine.node, "-e", DEPLOY], { timeoutMs }, payload);
   if (deployed.code !== 0) throw Error(`Native Pi deployment failed: ${deployed.err}`);
   const paths = JSON.parse(deployed.out) as { cwd: string; root: string; controlDir: string };
   if (![paths.cwd, paths.root, paths.controlDir].every(absolute) || paths.controlDir !== join(paths.root, hash(instance))) throw Error("Invalid native deployment identity");

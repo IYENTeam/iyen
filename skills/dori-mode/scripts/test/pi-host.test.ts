@@ -297,7 +297,7 @@ test('two real PiService controllers route only through the current durable bind
   const terminals = [];
   for (const [index, item] of [f,next].entries()) {
     const snap = await item.call('inspect'), t = {...item.spec, ...snap, node, address:`t${41+index}`};
-    terminals.push({address:t.address,state:'live',cwd:f.dir,foreground:{cwd:f.dir}, labels:{
+    terminals.push({address:t.address,state:'live',cwd:f.dir,foreground:{name:'node',cwd:f.dir}, labels:{
       'dori.managed':'1','dori.backend':'hc-pi','dori.pi.instance':t.instance,'dori.pi.key':t.key,
       'dori.pi.cwd':t.cwd,'dori.pi.control-dir':t.controlDir,'dori.pi.node':node,
       'dori.pi.session-id':t.sessionId,'dori.pi.session-file':t.sessionFile,
@@ -327,13 +327,13 @@ else process.exit(4);\n`,{mode:0o700});
     const reply = (item: ReturnType<typeof fixture>, id: string) => item.call('control', {id,action:'reply',args:{operationId:id,thread:'disposable-test-thread',text:id}});
     const queued = reply(f,'borrowed-reply');
     await until(async () => (await f.call('take-control',{_serviceBinding:borrowerBinding})).length);
-    await owner.tick(); expect(owner.ctx.outbox.list()).toHaveLength(0);
+    await expect(owner.tick()).rejects.toThrow("controls:lead"); expect(owner.ctx.outbox.list()).toHaveLength(0);
     await borrower.tick(); expect(await queued).toEqual({sent:true});
     expect(borrower.ctx.outbox.list().map(row=>row.id)).toEqual(['borrowed-reply']);
     // Cold old-service restore cannot reclaim; current service restores using
     // its saved token without rotating it or depending on a particular path.
     const restoredOwner = new PiService(createPiContext(owner.ctx.cfg)); await restoreLead(restoredOwner.ctx);
-    await restoredOwner.tick(); expect((await f.call('inspect')).serviceBinding).toEqual(borrowerBinding);
+    await expect(restoredOwner.tick()).rejects.toThrow("controls:lead"); expect((await f.call('inspect')).serviceBinding).toEqual(borrowerBinding);
     const movedState = join(f.dir,'restored-service-location'); renameSync(borrower.ctx.cfg.common.stateDir,movedState);
     const restored = new PiService(createPiContext({...borrower.ctx.cfg,common:{...borrower.ctx.cfg.common,stateDir:movedState}})); await restoreLead(restored.ctx);
     const restoredReply = reply(f,'restored-reply');

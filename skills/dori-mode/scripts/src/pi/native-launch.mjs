@@ -18,7 +18,7 @@ env.IYEN_PI_NATIVE = Buffer.from(JSON.stringify({ ...spec, binary: executable, b
 if (spec.agentDir) env.PI_CODING_AGENT_DIR = spec.agentDir;
 env.PATH = `${join(spec.controlDir, 'bin')}:${env.PATH || ''}`;
 const child = spawn(process.execPath, [executable, ...(spec.agentDir ? ['--agent-dir', spec.agentDir] : []),
-  '--session-dir', join(spec.controlDir, 'sessions'), '--extension', join(spec.root, 'native-extension.mjs'),
+  '--append-system-prompt', join(spec.controlDir, 'instructions.md'), '--session-dir', join(spec.controlDir, 'sessions'), '--extension', join(spec.root, 'native-extension.mjs'),
   '--model', spec.model, '--thinking', spec.effort], { cwd: spec.cwd, env, stdio: 'inherit' });
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { if (child.exitCode === null && child.signalCode === null) child.kill(signal); });
 child.on('error', error => { console.error(error.message); process.exitCode = 1; });

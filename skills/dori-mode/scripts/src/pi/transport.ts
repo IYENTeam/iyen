@@ -82,8 +82,8 @@ async function execute(machine: Pick<PiMachine, "node">, on: string | undefined,
   if (!value || !Number.isInteger(value.code) || typeof value.out !== "string" || typeof value.err !== "string") throw new Error("Invalid Pi machine execution result");
   return value;
 }
-export async function machineRun(cfg: PiConfig, on: string | undefined, argv: readonly string[], opts?: RunOptions): Promise<Ran> {
-  return execute(machineConfig(cfg, on), on, argv, opts);
+export async function machineRun(cfg: PiConfig, on: string | undefined, argv: readonly string[], opts?: RunOptions, input?: string): Promise<Ran> {
+  return execute(machineConfig(cfg, on), on, argv, opts, input);
 }
 
 const DEPLOY = String.raw`
@@ -272,7 +272,7 @@ async function launches(target: Omit<PiTarget, "address" | "sessionId" | "sessio
 }
 // The service reads its configured Iyen persona locally. Only a selected lead
 // receives this context, via a private file on that machine (never hc argv).
-function leadInstructions(cfg: PiConfig): string {
+export function leadInstructions(cfg: PiConfig): string {
   const skill = readFileSync(new URL("../../../../iyen/SKILL.md", import.meta.url), "utf8");
   const dir = cfg.common.personaDir;
   const persona = dir ? ["IDENTITY.md","SOUL.md","USER.md"].map(file => join(dir,file))
@@ -286,7 +286,7 @@ export async function findPi(cfg: PiConfig, spec: PiLaunch): Promise<PiTarget | 
   if (![spec.instance, spec.key, spec.model, spec.effort].every(nonempty) || !absolute(spec.cwd) ||
     !["lead", "lane"].includes(spec.role) || spec.role === "lead" && spec.key !== "lead" || spec.role === "lane" && spec.key === "lead" ||
     spec.sessionId !== undefined && !nonempty(spec.sessionId) || spec.sessionFile !== undefined && !absolute(spec.sessionFile)) throw new Error("Invalid Pi recovery launch identity");
-  const base = { machine: spec.on, instance: spec.instance, cwd: spec.cwd, key: spec.key, controlDir: control(machine, spec.instance), node: machine.node };
+  const base = { ...(spec.on ? { machine: spec.on } : {}), instance: spec.instance, cwd: spec.cwd, key: spec.key, controlDir: control(machine, spec.instance), node: machine.node };
   const found = await launches(base);
   if (found.length > 1) throw new Error("Pi launch outcome ambiguous; exact target retained");
   if (!found.length) return;

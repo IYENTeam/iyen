@@ -7,7 +7,7 @@ import { LANE_KEY, type Lane, statusOf, withStatus } from "../registry.ts";
 import { doneSyntaxErrors } from "../signals.ts";
 import { canLaunch } from "../routing.ts";
 import { hostSample } from "./common.ts";
-import { callPi, inspectPiTerminal, machineRun, startPi, stopPi } from "./transport.ts";
+import { callPi, exitedPi, inspectPiTerminal, machineRun, startPi, stopPi } from "./transport.ts";
 import type { PiCaller, PiContext, PiLaunch, PiTarget } from "./types.ts";
 
 type Intent = { action: string; instance: string; result?: unknown; previousTarget?: PiTarget };
@@ -288,7 +288,7 @@ async function retire(ctx: PiContext, args: any) {
     if (lane.retirement.operationId !== id || lane.retirement.payloadHash !== payloadHash) throw new Error("Retirement payload changed");
     if (lane.retirement.phase === "closed") return { retired: true, key: lane.key, filesPreserved: true, runtimeStop: "confirmed" };
     // Only read-only native evidence may reconcile an uncertain stop. Never send it twice.
-    if ((await inspect(target)).state !== "stopped") throw new Error("Retirement stop outcome unknown; no replay");
+    if (!await exitedPi(target) && (await inspect(target)).state !== "stopped") throw new Error("Retirement stop outcome unknown; no replay");
   } else {
     if (statusOf(lane) === "closed") throw new Error("Lane already closed");
     lane = await ctx.registry.update(lane.key, current => ({ ...current, dispatchBlocked: true, holdReason: "recovery",
