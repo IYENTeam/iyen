@@ -6,7 +6,7 @@ import { reportKinds } from "../reports.ts";
 import { statusOf, type Lane } from "../registry.ts";
 import { inspectPiTarget, piTarget } from "./common.ts";
 import { callPi } from "./transport.ts";
-import type { PiContext } from "./types.ts";
+import { isPiInputDeferred, type PiContext } from "./types.ts";
 
 // One bounded native user entry, with the original inbox rows retained as provenance.
 export const REPORT_BATCH_ROWS = 64;
@@ -32,20 +32,23 @@ function open(lane: Lane | null | undefined): lane is Lane {
 const batchKind = "native-report-batch";
 async function deliverBatch(ctx: PiContext, id: string, snapshot?: any): Promise<void> {
   let batch = ctx.operations.get(id);
-  if (!batch || meta(batch).type !== batchKind) throw Error("Unknown Pi report batch");
+  if (!batch || batch.state === "abandoned" || batch.abandonment || meta(batch).type !== batchKind) throw Error("Unknown Pi report batch");
   const lane = await ctx.registry.read("lead");
   if (!open(lane) || !current(batch, lane)) throw Error("Pi report batch epoch changed; never replay");
   const target = piTarget(lane), members: { id: string; text: string }[] = meta(batch).members;
   const rows = () => members.map(member => {
     const row = ctx.inbox.get(member.id);
     if (!row || !isInternalPiReport(row) || !current(row, lane) || row.text !== member.text ||
-        row.state === "abandoned" || meta(row).piReportBatch && meta(row).piReportBatch !== id) throw Error("Pi report batch provenance changed");
+        row.state === "abandoned" || row.abandonment || meta(row).piReportBatch && meta(row).piReportBatch !== id) throw Error("Pi report batch provenance changed");
     if (row.state !== "queued" && meta(row).piReportBatch !== id ||
         row.state === "sent" && (batch!.state !== "sent" || row.turnId !== batch!.turnId)) throw Error("Pi report already dispatched outside this batch");
     return row;
   });
   const verify = async () => {
     const latest = await ctx.registry.read("lead");
+    const saved = ctx.operations.get(id);
+    if (!saved || saved.state === "abandoned" || saved.abandonment || saved.text !== batch!.text ||
+        !isDeepStrictEqual(saved.metadata, batch!.metadata)) throw Error("Pi report batch changed or abandoned; never replay");
     if (!open(latest) || !current(batch!, latest)) throw Error("Pi report batch epoch changed; never replay");
     // Includes newly excluded rows, even if the target itself did not change.
     if (members.some(member => latest.piLead?.excludedInboxIds?.includes(member.id))) throw Error("Pi report batch member excluded");
@@ -63,12 +66,21 @@ async function deliverBatch(ctx: PiContext, id: string, snapshot?: any): Promise
       // a crash after sending reconciles this operation and never submits again.
       ctx.inbox.markMany(rows().map(row => ({ id: row.id, patch: { state: "unknown", metadata: { ...meta(row), piReportBatch: id } } })));
       batch = ctx.operations.mark(id, { state: "sending" });
+      let deferred = false;
       try {
         const result = await callPi(target, "input", { operationId: id, text: batch.text, steer: true });
         await verify();
-        if (typeof result?.turnId !== "string" || !result.turnId.startsWith(`pi-entry:${target.sessionId}:`) || result.turnId === `pi-entry:${target.sessionId}:`) throw Error("Missing exact native report receipt");
-        batch = ctx.operations.mark(id, { state: "sent", turnId: result.turnId });
+        deferred = isPiInputDeferred(result, id);
+        if (!deferred && (typeof result?.turnId !== "string" || !result.turnId.startsWith(`pi-entry:${target.sessionId}:`) || result.turnId === `pi-entry:${target.sessionId}:`)) throw Error("Missing exact native report receipt");
+        if (!deferred) batch = ctx.operations.mark(id, { state: "sent", turnId: result.turnId });
       } catch (error) { ctx.operations.mark(id, { state: "unknown" }); throw error; }
+      if (deferred) {
+        // Persist the proof before restoring members. A crash between these
+        // writes can safely retry this manifest, even with unknown members.
+        batch = ctx.operations.mark(id, { state: "queued" });
+        ctx.inbox.markMany(rows().map(row => ({ id: row.id, patch: { state: "queued" } })));
+        return;
+      }
     } else {
       const result = await callPi(target, "operation", { operationId: id, text: batch.text });
       await verify();
@@ -91,14 +103,25 @@ export async function deliverPiReports(ctx: PiContext, handled = new Set<string>
     if (!open(lane)) return handled;
     const candidates = ctx.inbox.list().filter(row => isInternalPiReport(row) && current(row, lane) && ["queued", "unknown", "sending"].includes(row.state));
     if (!candidates.length) return handled;
+    const manifests = ctx.operations.list().filter(row => meta(row).type === batchKind && current(row, lane));
+    const reserved = new Set<string>(manifests.flatMap(row => meta(row).members.map((member: any) => member.id)));
+    // Legacy uncertain rows keep their individual operation IDs. Never assign
+    // them to a new batch or suppress the monitor's receipt reconciliation.
+    for (const row of candidates) if (row.state === "queued" || meta(row).piReportBatch || reserved.has(row.id)) handled.add(row.id);
     // A pending manifest owns its members even after a crash before assignment.
-    const pending = ctx.operations.list().find(row => meta(row).type === batchKind && current(row, lane) &&
+    const pending = manifests.find(row => row.state !== "abandoned" && !row.abandonment &&
+      meta(row).members.every((member: any) => {
+        const mail = ctx.inbox.get(member.id);
+        return mail && isInternalPiReport(mail) && current(mail, lane) && mail.text === member.text &&
+          mail.state !== "abandoned" && !mail.abandonment &&
+          (!meta(mail).piReportBatch || meta(mail).piReportBatch === row.id) &&
+          (mail.state === "queued" || meta(mail).piReportBatch === row.id) &&
+          (mail.state !== "sent" || row.state === "sent" && mail.turnId === row.turnId);
+      }) &&
       (row.state !== "sent" || meta(row).members.some((member: any) => ctx.inbox.get(member.id)?.state !== "sent")));
     if (pending) {
-      for (const row of candidates) handled.add(row.id);
       await deliverBatch(ctx, pending.id); return handled;
     }
-    for (const row of candidates) handled.add(row.id);
     const snap = await inspectPiTarget(ctx, lane);
     if (snap.native !== true) { handled.clear(); return handled; }
     if (lane.dispatchBlocked || lane.runtime?.held || snap.held || !["idle", "running"].includes(snap.state) || snap.inputReady === false && !snap.steerReady) return handled;
@@ -106,13 +129,18 @@ export async function deliverPiReports(ctx: PiContext, handled = new Set<string>
     const header = "[INTERNAL WORKER REPORTS]\n", overhead = Buffer.byteLength(header) + 2;
     let bytes = overhead;
     for (const row of candidates) {
-      if (row.state !== "queued" || meta(row).piReportBatch) continue;
+      if (row.state !== "queued" || meta(row).piReportBatch || reserved.has(row.id)) continue;
       const size = Buffer.byteLength(JSON.stringify({ id: row.id, text: row.text })) + (members.length ? 1 : 0);
-      if (size + overhead > REPORT_BATCH_BYTES) continue; // A poison-sized row must not starve smaller reports.
+      if (size + overhead > REPORT_BATCH_BYTES) {
+        // Idle hosts can accept this via the existing individual path after
+        // the bounded small batch. Busy hosts must keep it queued.
+        if (snap.state === "idle" && snap.inputReady !== false) handled.delete(row.id);
+        continue;
+      }
       if (members.length >= REPORT_BATCH_ROWS || bytes + size > REPORT_BATCH_BYTES) break;
       members.push({ id: row.id, text: row.text }); bytes += size;
     }
-    if (!members.length) return handled; // Oversized reports remain queued for operator inspection.
+    if (!members.length) return handled;
     const text = header + JSON.stringify(members);
     const id = `report-batch:${createHash("sha256").update(JSON.stringify([lane.pi, lane.runtime!.hostInstanceId, lane.runtime!.generation, members])).digest("hex")}`;
     ctx.operations.put({ id, target: "lead", text, state: "queued", at: new Date().toISOString(), attachmentInstance: lane.runtime!.hostInstanceId,

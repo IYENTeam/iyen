@@ -37,14 +37,13 @@ export function installNativePi(pi, spec) {
   }
   const bootId = randomUUID(), operations = Object.create(null), controls = Object.create(null), prompts = new Map();
   const claimedMessages = new Map();
-  let ctx, identity, timer, shutdownTimer, stopped = false, failed = false, held = false, serial = Promise.resolve(), activeInput;
+  let ctx, identity, timer, shutdownTimer, stopped = false, failed = false, held = false, activeInput;
   const processing = new Set();
   const durable = { controls };
   const saveState = () => atomic(stateFile, { instance: spec.instance, bootId, held, operations, ...durable });
   const persist = () => { if (!stopped) saveState(); };
   const publish = () => atomic(manifest, { ...identity, pid: stopped ? null : process.pid, stopped, bootId, serviceBinding: durable.serviceBinding ?? null });
   const ownership = createServiceController(durable, persist, () => { if (!stopped) publish(); }, () => stopped);
-  const exclusive = fn => { const result = serial.then(fn); serial = result.catch(() => {}); return result; };
   const caps = () => ({ inspect: true, input: typeof pi.sendUserMessage === 'function', operation: true,
     hold: typeof ctx?.abort === 'function', release: true, stop: typeof ctx?.shutdown === 'function',
     approvals: true, approvalReply: false, control: true, clearQueue: false });
@@ -87,8 +86,8 @@ export function installNativePi(pi, spec) {
     check(); const id = required(args.operationId, 'operationId'), text = required(args.text, 'text');
     if (operations[id]) { const result = reconcile(id, text); if (result.turnId) return result; throw Error('Native input outcome unknown; never replay'); }
     const state = snapshot(), correlated = args.steer === true, steer = correlated && state.steerReady;
-    if (!caps().input || !state.inputReady && !steer) throw Error('Native Pi held, busy, failed or awaiting local input');
-    if (Object.keys(operations).some(id => !reconcile(id).turnId)) throw Error('Unresolved native input prevents dispatch');
+    if (!caps().input || !state.inputReady && !steer) return { deferred: true, dispatched: false, operationId: id, reason: 'busy' };
+    if (Object.keys(operations).some(id => !reconcile(id).turnId)) return { deferred: true, dispatched: false, operationId: id, reason: 'unresolved' };
     const envelope = `[iyen-native:${randomUUID()}]\n${text}`;
     const op = operations[id] = { hash: hash(text), ...(correlated ? { wireHash: hash(envelope), claimed: false } : {}),
       before: ctx.sessionManager.getEntries().map(entry => entry.id), expiresAt: Date.now() + 30_000 };
@@ -129,7 +128,9 @@ export function installNativePi(pi, spec) {
     return ownership.mutate(args, () => mutate(action, args));
   }
   async function mutate(action, args) {
-    if (action === 'input') return exclusive(() => { ownership.assertMutation(args); return input(args); });
+    // Admission and the durable claim run synchronously before input's first await.
+    // Deferring competitors immediately keeps scoped control responders live.
+    if (action === 'input') return input(args);
     if (action === 'hold') {
       if (!caps().hold) throw Error('Native Pi abort unsupported'); held = true; persist(); ctx.abort();
       const deadline = Date.now() + 5000;

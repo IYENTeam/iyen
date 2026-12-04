@@ -6,7 +6,7 @@ import { realClock, run } from "../run.ts";
 import type { FlowDeps } from "../done-flow.ts";
 import type { RuntimeSnapshot } from "../runtime/types.ts";
 import { callPi, machineRun, stopPi } from "./transport.ts";
-import type { PiConfig, PiContext } from "./types.ts";
+import { isPiInputDeferred, type PiConfig, type PiContext } from "./types.ts";
 
 // Runs on the machine that owns the worktree. Return only the requested
 // predicate, so large or private files never pass through the operator host.
@@ -33,7 +33,7 @@ export function createPiContext(cfg: PiConfig): PiContext {
   const inbox = new Mailbox(dir, "inbox"), outbox = new Mailbox(dir, "outbox"), operations = new Mailbox(dir, "operations");
   async function bound(key: string) {
     const lane = await registry.read(key);
-    if (!lane?.pi || lane.runtime?.kind !== "pi" || lane.piLead?.detachedAt || lane.runtime.state === "stopped" || lane.retirement || lane.pi.sessionId !== lane.runtime.threadId || statusOf(lane) === "closed") {
+    if (!lane?.pi || lane.runtime?.kind !== "pi" || lane.piLead?.detachedAt || lane.cleanupFence || lane.runtime.state === "stopped" || lane.retirement || lane.pi.sessionId !== lane.runtime.threadId || statusOf(lane) === "closed") {
       throw new DeliveryDeferred(`No open Pi session for ${key}`);
     }
     return { lane, target: lane.pi, epoch: lane.runtime.hostInstanceId, generation: lane.runtime.generation };
@@ -44,7 +44,11 @@ export function createPiContext(cfg: PiConfig): PiContext {
     const { lane, target, epoch, generation } = await bound(key);
     const provenance = { piTarget: target, piGeneration: generation };
     const verify = async () => {
-      const current = await bound(key);
+      // Once a submission may have happened, losing the binding is ambiguity,
+      // never the pre-dispatch DeliveryDeferred signal used to restore queued.
+      let current;
+      try { current = await bound(key); }
+      catch { throw new Error("Session unavailable during input; reconcile before retry"); }
       if (current.epoch !== epoch || current.generation !== generation || !isDeepStrictEqual(current.target,target)) throw new Error("Session changed during input");
     };
     const mail = inbox.put({ id: operationId, target: key, text, thread: lane.thread, state: "queued", attachmentInstance: epoch, metadata: provenance, at: new Date().toISOString() });
@@ -68,6 +72,7 @@ export function createPiContext(cfg: PiConfig): PiContext {
       if (steer) inbox.mark(mail.id, { metadata: { ...(mail.metadata as object), piSteering: true } });
       const result = await callPi(target, "input", { text, operationId, ...(steer ? {steer:true} : {}) });
       await verify();
+      if (isPiInputDeferred(result, operationId)) throw new DeliveryDeferred("Native Pi deferred input before dispatch");
       if (typeof result?.turnId !== "string" || !result.turnId) throw new Error("Pi input has no durable receipt");
       return { turnId: result.turnId };
     });

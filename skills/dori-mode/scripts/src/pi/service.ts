@@ -15,7 +15,7 @@ import { statusOf, type Lane } from "../registry.ts";
 import { piSocket } from "./client.ts";
 import { deliverPiMail, handleCommon, inspectPiTarget, piFailures, piTarget, putPiMail } from "./common.ts";
 import { createPiContext } from "./context.ts";
-import { deliverPiReports } from "./report-delivery.ts";
+import { deliverPiReports, isInternalPiReport } from "./report-delivery.ts";
 import { PiController } from "./controller.ts";
 import { acceptPiIngress, startPiIngress } from "./ingress.ts";
 import { pollPiDialogs } from "./dialogs.ts";
@@ -60,11 +60,16 @@ export class PiService {
   constructor(readonly ctx: PiContext) { this.controller = new PiController(ctx); }
 
   handle(action: string, args: Record<string, any>, caller: PiCaller = { role: "admin" }) {
-    return this.queue.run("state", () => this.controller.run(action, () => this.dispatch(action, args, caller)));
+    const dispatch = () => this.controller.run(action, () => this.dispatch(action, args, caller));
+    // Native receipts may depend on scoped controls from the executing turn.
+    // Input has its own per-operation gate and must not occupy the state queue.
+    return ["input", "input-status"].includes(action) ? dispatch() : this.queue.run("state", dispatch);
   }
 
   ingress(source: string, event: unknown) {
-    return this.queue.run("state", () => this.controller.run("ingress", () => acceptPiIngress(this.ctx,source,event,(action,args) => this.controller.run(action, () => this.dispatch(action,args,{role:"admin"})))));
+    // The ingress journal gates duplicate events. Serialize explicit controls
+    // through handle(), while owner input waits outside the shared state gate.
+    return this.controller.run("ingress", () => acceptPiIngress(this.ctx,source,event,(action,args) => this.handle(action,args)));
   }
 
   private async dispatch(action: string, args: Record<string, any>, caller: PiCaller): Promise<any> {
@@ -206,7 +211,7 @@ export class PiService {
       await phase("reports", () => deliverPiReports(ctx, batched), false);
       for (const row of ctx.inbox.list()) {
         if (batched.has(row.id) || (row.metadata as any)?.piReportBatch) continue;
-        const reconcileSteering = row.state === "unknown" && (row.metadata as any)?.piSteering;
+        const reconcileSteering = ["unknown", "sending"].includes(row.state) && ((row.metadata as any)?.piSteering || isInternalPiReport(row));
         if ((!reconcileSteering && row.state !== "queued") || !row.attachmentInstance || row.target === "owner-control") continue;
         await phase(`input:${row.id}`, () => deliverPiMail(ctx, row.id), false);
       }

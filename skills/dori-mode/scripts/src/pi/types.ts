@@ -20,3 +20,8 @@ export type PiContext = {
   input(key: string, text: string, operationId: string): Promise<{ turnId: string }>;
   flow(lane: Lane): FlowDeps;
 };
+
+export type PiInputDeferred = { deferred: true; dispatched: false; operationId: string; turnId?: never };
+// Only this positive host response proves that no operation was dispatched.
+export const isPiInputDeferred = (result: any, operationId: string): result is PiInputDeferred =>
+  result?.deferred === true && result.dispatched === false && result.operationId === operationId && result.turnId === undefined;

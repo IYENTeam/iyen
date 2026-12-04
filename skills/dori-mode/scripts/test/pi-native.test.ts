@@ -99,6 +99,25 @@ describe("official native Pi extension contract", () => {
     writeSession();
     expect(await pending).toEqual({ turnId: "pi-entry:official-session-id:exact-batch" });
   });
+  test("concurrent owner/report input defers before effect while control replies remain live", async () => {
+    const original = api.sendUserMessage; let wire = "", calls = 0;
+    api.sendUserMessage = (text: string) => { calls++; wire = text; };
+    const first = runtime.dispatch("input", {operationId:"report",text:"report",steer:true});
+    while (!wire) await Bun.sleep(1);
+    const second = runtime.dispatch("input", {operationId:"owner",text:"owner",steer:true});
+    expect(await Promise.race([second, Bun.sleep(150).then(() => "blocked")])).toEqual({deferred:true,dispatched:false,operationId:"owner",reason:"busy"});
+    expect(await runtime.dispatch("operation",{operationId:"owner"})).toEqual({});
+    const saved = JSON.parse(readFileSync(join(spec.controlDir,"native-state.json"),"utf8"));
+    expect(Object.keys(saved.operations)).toEqual(["report"]); expect(calls).toBe(1);
+    const control = runtime.dispatch("control",{id:"while-input",action:"status",args:{}});
+    expect(await runtime.dispatch("claim-control",{id:"while-input"})).toEqual({claimed:true});
+    await runtime.dispatch("finish-control",{id:"while-input",result:{ok:true}});
+    expect(await control).toEqual({ok:true});
+    original(wire); expect((await first).turnId).toBeString();
+    api.sendUserMessage = original;
+    expect((await runtime.dispatch("input",{operationId:"owner",text:"owner",steer:true})).turnId).toBeString();
+    expect(entries).toHaveLength(2);
+  });
   test("a timed out steer reconciles after reload without message-object identity or resubmission", async () => {
     ctx.isIdle = () => false;
     let wire = "", calls = 0;
@@ -120,15 +139,15 @@ describe("official native Pi extension contract", () => {
   test("busy steering stays fenced by pending messages and local approvals", async () => {
     ctx.isIdle = () => false; ctx.hasPendingMessages = () => true;
     expect((await runtime.dispatch("inspect")).steerReady).toBe(false);
-    await expect(runtime.dispatch("input", { operationId: "pending", text: "report", steer: true })).rejects.toThrow("busy");
+    expect(await runtime.dispatch("input", { operationId: "pending", text: "report", steer: true })).toMatchObject({deferred:true,dispatched:false,operationId:"pending"});
     ctx.hasPendingMessages = () => false; emit("ui_prompt_start", { kind: "confirm", title: "Proceed?" });
-    await expect(runtime.dispatch("input", { operationId: "approval", text: "report", steer: true })).rejects.toThrow("busy");
+    expect(await runtime.dispatch("input", { operationId: "approval", text: "report", steer: true })).toMatchObject({deferred:true,dispatched:false,operationId:"approval"});
     expect(entries).toHaveLength(0);
   });
   test("hold aborts and fences input; queued work fails closed", async () => {
     let aborted = 0; ctx.abort = () => { aborted++; };
     expect((await runtime.dispatch("hold")).held).toBe(true); expect(aborted).toBe(1);
-    await expect(runtime.dispatch("input", { operationId: "held", text: "no" })).rejects.toThrow("held");
+    expect(await runtime.dispatch("input", { operationId: "held", text: "no" })).toMatchObject({deferred:true,dispatched:false,operationId:"held"});
     expect((await runtime.dispatch("release")).inputReady).toBe(true);
     ctx.hasPendingMessages = () => true;
     await expect(runtime.dispatch("hold")).rejects.toThrow("queue unconfirmed");
