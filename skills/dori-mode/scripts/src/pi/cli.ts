@@ -17,6 +17,7 @@ const defaults: PiCliDeps = {
   serve: async cfg => (await import("./service.ts")).servePi(cfg),
   doctor: async cfg => (await import("./config.ts")).piDoctor(cfg),
   local: async (command, cfg, key, rest, opt, values) => {
+    if (command === "open") return (await import("./open.ts")).openNativeLead(cfg);
     if (command === "prepare") return (await import("./native.ts")).prepareNativePi(cfg, { cwd: opt("cwd") ?? process.cwd(), on: opt("on"), model: opt("model") ?? "", effort: opt("effort") ?? "" });
     if (command === "paths") return { config_path: (await import("./config.ts")).piConfigPath(), state_dir: cfg.common.stateDir, persona_dir: cfg.common.personaDir, local: cfg.local, machines: cfg.machines };
     if (command === "watchdog") {
@@ -35,6 +36,7 @@ export const piHelp = `iyen — native Pi messenger lead and lanes
 
   pi --model MODEL --effort LEVEL [--on MACHINE] [--cwd DIR]
   prepare --cwd DIR --model MODEL --effort LEVEL [--on MACHINE]
+  open                         Attach to the current verified interactive native lead
   doctor | serve | status [key] | health | paths
   watchdog once|loop|status|install [--apply]
   lead-activate --thread-id UUID --pane ID --cwd DIR
@@ -137,6 +139,10 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
   const config = await deps.loadConfig();
   const key = flags.positionals[0] ?? (env.IYEN_PI_LANE_KEY ?? env.IYEN_PI_KEY);
   const call = (action: string, args?: any) => deps.call(config, action, args);
+  if (command === "open") {
+    if (rest.length) throw new Error("Usage: iyen open (no target or launch options); opens only the current bound native lead");
+    return Number(await deps.local(command, config, key, rest, opt, values));
+  }
   if (command === "serve") { await deps.serve(config); return 0; }
   if (command === "doctor") { const result = await deps.doctor(config); output(result); return result.ok ? 0 : 2; }
   if (command === "watchdog") {

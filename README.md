@@ -78,6 +78,21 @@ bridge supplied by the service. A shipped `dori` executable invokes the same
 Pi dispatcher. `iyen codex`, `iyen omp`, old Python activation/connect scripts,
 legacy service launchers and the legacy lead-pane installer are removed.
 
+To open the current already-bound interactive native lead, run `iyen open` in an
+operator terminal while `iyen serve` is running. It verifies service health and
+the exact HC address, instance, session and cwd, then attaches with inherited
+stdio. Detach with HC's `Ctrl+\`; the lead and its ownership remain in place.
+This command creates no session and performs no handoff. It takes no target or
+launch options and is unavailable through a scoped Pi bridge.
+
+`iyen pi --model MODEL --effort LEVEL ...` starts or resumes a managed RPC lead;
+that mode has no interactive TUI for `iyen open`. Use `iyen status lead` and
+`iyen health` to inspect it. To select an interactive native lead, explicitly
+prepare it with `iyen prepare` and bind its exact identity with `iyen lead-attach`;
+switching an existing binding requires explicit handoff or detach. Missing or
+unverified bindings and RPC leads cause `iyen open` to fail without changing
+ownership. See [native Pi preparation](skills/dori-mode/references/pi-native-prepare.md).
+
 ## Messenger policy and work
 
 Only actual owner requests authorize execution. In groups, ambient conversation
@@ -126,5 +141,3 @@ machine smoke tests require the intended isolated installation and authorization
 Historical specifications under `docs/specs/` describe earlier designs.
 
 MIT.
-
-An existing interactive Pi lead can be prepared with `iyen prepare`. See [native Pi preparation](skills/dori-mode/references/pi-native-prepare.md).

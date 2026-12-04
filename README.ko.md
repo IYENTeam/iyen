@@ -84,4 +84,17 @@ bun test
 bun run typecheck
 ```
 
+현재 이미 연결된 대화형 네이티브 리드를 열려면 `iyen serve`가 실행 중인 상태에서
+운영자 터미널에서 `iyen open`을 실행하세요. 서비스 health와 정확한 HC 주소·인스턴스·
+세션·cwd를 검증한 뒤 표준 입출력을 상속해 연결합니다. HC의 `Ctrl+\`로 터미널 연결을
+해제해도 리드와 소유권은 유지됩니다. 새 세션을 만들거나 암묵적으로 인계하지 않습니다.
+대상·실행 옵션을 받지 않으며 Pi 내부의 scoped bridge에서는 사용할 수 없습니다.
+
+`iyen pi --model MODEL --effort LEVEL ...`은 관리형 RPC 리드를 시작하거나 재개합니다.
+이 모드에는 `iyen open`으로 표시할 대화형 TUI가 없으므로 `iyen status lead`와
+`iyen health`로 확인하세요. 대화형 네이티브 리드는 `iyen prepare`로 준비한 뒤
+`iyen lead-attach`로 정확한 식별자를 명시해 연결합니다. 기존 연결을 바꾸려면 명시적인
+인계 또는 detach가 필요합니다. 검증된 연결이 없거나 RPC 리드이면 `iyen open`은
+소유권을 변경하지 않고 실패합니다. [네이티브 Pi 준비](skills/dori-mode/references/pi-native-prepare.md)를 참고하세요.
+
 MIT.
