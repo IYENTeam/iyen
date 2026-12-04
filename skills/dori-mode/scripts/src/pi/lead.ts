@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Lane } from "../registry.ts";
 import type { Mail } from "../mailbox.ts";
 import type { PiCaller, PiContext, PiLaunch, PiTarget } from "./types.ts";
-import { callPi, inspectPiTerminal, startPi, stopPi } from "./transport.ts";
+import { callPi, exitedPi, findPi, inspectPiTerminal, startPi, stopPi } from "./transport.ts";
 
 /** Attachment identity is deliberately separate from the identity of the native host. */
 export type PiLeadState = {
@@ -192,8 +192,15 @@ async function finishReplacement(ctx: PiContext, id: string, op: Operation, mail
     const captured = op.selected?.find(mail => mail.id === mailId);
     if (!row || !pristine(row) || row.attachmentInstance && ![original.instance, op.nextInstance, "unattached-lead"].includes(row.attachmentInstance))
       throw new Error("Mail selection changed during handoff");
-    if (!captured || !isDeepStrictEqual({ ...row, attachmentInstance: captured.attachmentInstance }, captured)) throw new Error("Selected mail payload changed during handoff");
-    if (row.attachmentInstance !== op.nextInstance) ctx.inbox.mark(mailId, { attachmentInstance: op.nextInstance });
+    if (!captured) throw new Error("Selected mail payload changed during handoff");
+    const assignment = { attachmentInstance: op.nextInstance,
+      metadata: { ...(captured.metadata as object ?? {}), piTarget: target, piGeneration: nextEpoch.generation } };
+    const assigned = { ...captured, ...assignment };
+    // Accept only the captured source, our exact durable assignment, or the
+    // attachment-only write left by an older interrupted handoff implementation.
+    if (!isDeepStrictEqual(row, captured) && !isDeepStrictEqual(row, assigned) &&
+      !isDeepStrictEqual(row, { ...captured, attachmentInstance: op.nextInstance })) throw new Error("Selected mail payload changed during handoff");
+    if (!isDeepStrictEqual(row, assigned)) ctx.inbox.mark(mailId, assignment);
   }
   if (!installed) {
     const next = replacement(ctx, op.before, target, snapshot, borrowed, op.nextInstance, id);
@@ -278,6 +285,13 @@ async function managed(ctx: PiContext, args: any) {
     if (["cwd", "model", "effort"].some(k => args[k] !== undefined && args[k] !== (previousManaged as any)[k]) ||
       args.on !== undefined && args.on !== previousManaged.pi!.machine || args.sessionId !== undefined && args.sessionId !== previousManaged.pi!.sessionId ||
       args.sessionFile !== undefined && args.sessionFile !== previousManaged.pi!.sessionFile) throw new Error("Detached managed host arguments changed; reattach its exact target first");
+    if (await exitedPi(previousManaged.pi!)) {
+      await ctx.registry.update("lead", current => {
+        if (!matches(current as Lead, epoch(previousManaged)) || !sameTarget((current as Lead).pi, previousManaged.pi) || active(current as Lead)) throw new Error("Detached managed attachment changed");
+        return { ...current, piLead: { ...(current as Lead).piLead!, nativeStopped: true } } as Lead;
+      });
+      return managed(ctx, args);
+    }
     const snap = await inspect(previousManaged.pi!);
     if (["failed", "stopped"].includes(snap.state)) throw new Error("Managed native exit unconfirmed; reconcile before launching");
     const next = replacement(ctx, previousManaged, previousManaged.pi!, snap, false, randomUUID());
@@ -294,7 +308,12 @@ async function managed(ctx: PiContext, args: any) {
     op = structuredClone(prior.metadata) as ManagedLaunch;
     if (op.kind !== "managed" || prior.target !== "lead" || !isDeepStrictEqual(op.launch, launchArgs(ctx, effectiveArgs, op.launch.instance)) ||
       !isDeepStrictEqual(op.before, before)) throw new Error("Managed launch operation ownership or arguments changed");
-    if (op.phase === "start-pending") throw new Error("Managed Pi launch outcome unknown; reconcile the recorded instance before retrying");
+    if (op.phase === "start-pending") {
+      const target = await findPi(ctx.cfg, op.launch);
+      if (!target) throw new Error("Managed Pi launch outcome unknown; reconcile the recorded instance before retrying");
+      op = { ...op, target, phase: "target-ready" };
+      ctx.operations.mark(key, { metadata: op });
+    }
     if (op.phase === "done") return op.result;
   } else {
     const launch = launchArgs(ctx, effectiveArgs, randomUUID());
@@ -396,13 +415,18 @@ async function advanceRestart(ctx: PiContext, id: string, initial: Operation): P
   if (op.phase === "stop-pending") {
     // A lost stop acknowledgement is not proof that this host exited. Never
     // launch a second writer to the same native session on transport failure.
-    const snapshot = await inspect(op.before.pi!).catch(() => undefined);
-    if (snapshot?.state !== "stopped") return { operationId: id, phase: "stop-pending", uncertain: true,
-      problem: snapshot ? "exit-unconfirmed" : "observation-unavailable", ...original };
+    const exited = await exitedPi(op.before.pi!).catch(() => undefined);
+    if (exited !== true) return { operationId: id, phase: "stop-pending", uncertain: true,
+      problem: exited === false ? "exit-unconfirmed" : "observation-unavailable", ...original };
     op = { ...op, phase: "stopped" }; saveOp(ctx, id, op);
   }
-  if (op.phase === "start-pending") return { operationId: id, phase: "start-pending", uncertain: true,
-    problem: "launch-outcome-unknown", launch: op.launch, ...original };
+  if (op.phase === "start-pending") {
+    const target = await findPi(ctx.cfg, op.launch!);
+    if (!target) return { operationId: id, phase: "start-pending", uncertain: true,
+      problem: "launch-outcome-unknown", launch: op.launch, ...original };
+    op = { ...op, target, snapshot: await inspect(target), phase: "target-ready" }; saveOp(ctx, id, op);
+    return finishReplacement(ctx, id, op, [], false);
+  }
   if (op.phase === "stopped") {
     const old = op.before.pi!;
     const spec = launchArgs(ctx, { cwd: old.cwd, on: old.machine, model: op.before.model, effort: op.before.effort, sessionId: old.sessionId, sessionFile: old.sessionFile }, randomUUID());
@@ -446,7 +470,7 @@ export async function handleLead(ctx: PiContext, action: string, args: any, call
     if (args.instance !== before.runtime!.hostInstanceId || args.generation !== before.runtime!.generation) throw new Error("Detach expected attachment instance/generation mismatch");
     if (args.stop !== undefined && typeof args.stop !== "boolean") throw new Error("Detach stop must be boolean");
     if (args.stop && before.piLead!.borrowed) throw new Error("Borrowed Pi host stop prohibited; detach preserves the host");
-    if (!active(before)) return { detached: true, ...epoch(before), lead: before };
+    if (!active(before) && (!args.stop || before.piLead!.nativeStopped)) return { detached: true, ...epoch(before), lead: before };
     await ctx.registry.update("lead", lane => {
       if (!matches(lane as Lead, epoch(before)) || !sameTarget((lane as Lead).pi, before.pi)) throw new Error("Detach attachment changed");
       return { ...lane, dispatchBlocked: true, holdReason: "recovery", runtime: { ...lane.runtime!, held: true },

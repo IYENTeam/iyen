@@ -23,16 +23,17 @@ if(action==='exec') {
   process.stdout.write(result.stdout||'');process.stderr.write(result.stderr||'');process.exit(result.status??1);
 } else if(action==='ls') {
   if(s.mode.listUnavailable) fail();
-  process.stdout.write(JSON.stringify({terminals:s.terminals.filter(t=>args.includes('--all')||t.state==='live'),machines:[]}));
+  if(s.mode.badList){process.stdout.write('{}');process.exit(0)}
+  process.stdout.write(JSON.stringify({terminals:s.terminals.filter(t=>args.includes('--all')||t.state==='live'),machines:s.mode.noMachine?[]:[{name:'oracle',state:s.mode.unreachable?'unreachable':'connected'}]}));
 } else if(action==='run') {
   const split=args.indexOf('--'), argv=args.slice(split+1), spec=JSON.parse(Buffer.from(argv[3],'base64url').toString());
   const on=args.includes('--on')?at('--on'):undefined, address=(on?on+'/':'')+'t7';
   const labels={};for(let i=0;i<split;i++)if(args[i]==='--label'){const v=args[++i],eq=v.indexOf('=');labels[v.slice(0,eq)]=v.slice(eq+1)}
   s.spec=spec;s.host=argv[1];s.sessionId=spec.sessionId||'native-session-7';s.sessionFile=spec.sessionFile||path.join(path.dirname(spec.controlDir),'session.jsonl');
   fs.mkdirSync(spec.controlDir,{recursive:true,mode:0o700});
-  s.terminals.push({address,state:'live',cwd:spec.cwd,labels,foreground:{cwd:spec.cwd}});
+  s.terminals.push({address,state:'live',cwd:spec.cwd,labels,foreground:{cwd:spec.cwd,name:'node'}});
   if(s.mode.duplicateRun)s.terminals.push({...s.terminals[0],address:(on?on+'/':'')+'t8'});
-  if(s.mode.finishedRun)s.terminals[0].state='finished';
+  if(s.mode.finishedRun)Object.assign(s.terminals[0],{state:'finished',reason:'exited'});
   save(s);
   if(s.mode.runFailure)fail(124);
   if(s.mode.badRunJson)process.stdout.write('created but malformed');
@@ -46,7 +47,7 @@ if(action==='exec') {
   for(const v of args.slice(index+1)){const eq=v.indexOf('=');t.labels[v.slice(0,eq)]=v.slice(eq+1)}save(s);process.stdout.write('{}');
 } else if(action==='kill') {
   const t=s.terminals.find(t=>t.address===args[args.length-1]);if(!t)fail(3);
-  if(s.mode.killUnavailable)fail();t.state='finished';save(s);process.stdout.write('{}');
+  if(s.mode.killUnavailable)fail();t.state='finished';t.reason='killed';save(s);process.stdout.write('{}');
 } else if(action==='rm') {
   const t=s.terminals.find(t=>t.address===args[args.length-1]);if(!t||t.state==='live')fail();
   s.terminals=s.terminals.filter(t=>t.address!==args[args.length-1]);save(s);process.stdout.write('{}');
@@ -64,7 +65,7 @@ if(action==='inspect'){
   if(s.mode.swapAfterInspect)s.terminals[0].labels['dori.pi.fingerprint']='replaced';
   fs.writeFileSync(file,JSON.stringify(s));process.stdout.write(JSON.stringify(snapshot));
 }else{
-  if(action==='stop'&&!s.mode.stopStaysLive)s.terminals[0].state='finished';
+  if(action==='stop'&&!s.mode.stopStaysLive)Object.assign(s.terminals[0],{state:'finished',reason:'exited'});
   fs.writeFileSync(file,JSON.stringify(s));
   process.stdout.write(JSON.stringify(action==='stop'?{stopped:true}:action==='input'?{turnId:'receipt-7'}:{ok:true}));
 }
@@ -254,5 +255,81 @@ describe("Pi control identity", () => {
     await expect(transport.inspectPiTerminal(cfg, "current")).rejects.toThrow("exact Pi");
     cfg.local.root = join(dir, "other-root");
     await expect(transport.inspectPiTerminal(cfg, target.address)).rejects.toThrow("machine configuration");
+  });
+});
+
+describe("Pi positive recovery evidence", () => {
+  test("observes final exit and makes repeated stop safe without a host socket", async () => {
+    const target = await transport.startPi(cfg, spec);
+    edit(s => { s.terminals[0].state = "finished"; s.terminals[0].reason = "exited"; s.mode.hostUnavailable = true; s.hostCalls = []; });
+    expect(await transport.exitedPi(target)).toBe(true);
+    await transport.stopPi(target); await transport.stopPi(target);
+    expect(state().terminals).toHaveLength(0);
+    expect(state().hostCalls).toHaveLength(0);
+    expect(calls().filter(c => c.args[0] === "rm")).toHaveLength(1);
+  });
+  test.each([undefined, "holder_lost", "spawn_pending", "host_shutdown", "stopped_by_restart", "signaled"])("does not mistake finished reason %s for exit", async reason => {
+    const target = await transport.startPi(cfg, spec);
+    edit(s => { s.terminals[0].state = "finished"; s.terminals[0].reason = reason; });
+    await expect(transport.exitedPi(target)).rejects.toThrow("exit unconfirmed");
+    await expect(transport.stopPi(target)).rejects.toThrow("exit unconfirmed");
+    expect(calls().some(c => ["kill", "rm"].includes(c.args[0]!))).toBe(false);
+  });
+  test("remote absence requires an unfiltered connected-machine observation", async () => {
+    const target = await transport.startPi(cfg, { ...spec, on: "oracle" });
+    edit(s => { s.terminals = []; });
+    expect(await transport.exitedPi(target)).toBe(true);
+    for (const mode of ["unreachable", "noMachine", "listUnavailable", "badList"]) {
+      edit(s => { s.mode = { [mode]: true }; });
+      await expect(transport.exitedPi(target)).rejects.toThrow();
+      await expect(transport.findPi(cfg, { ...spec, on: "oracle" })).rejects.toThrow();
+    }
+    expect(calls().filter(c => c.args[0] === "ls").every(c => c.args.includes("--all") && !c.args.includes("--label"))).toBe(true);
+    expect(calls().some(c => ["kill", "rm"].includes(c.args[0]!))).toBe(false);
+  });
+  test("missing exact address is not exit proof while the same launch exists elsewhere", async () => {
+    const target = await transport.startPi(cfg, spec);
+    edit(s => { s.terminals[0].address = "t8"; });
+    await expect(transport.exitedPi(target)).rejects.toThrow("another address");
+    await expect(transport.stopPi(target)).rejects.toThrow("another address");
+    expect(calls().some(c => ["kill", "rm"].includes(c.args[0]!))).toBe(false);
+  });
+  test("discovery attests the recorded launch and repairs missing session labels after a crash", async () => {
+    const target = await transport.startPi(cfg, { ...spec, on: "oracle" });
+    edit(s => { delete s.terminals[0].labels["dori.pi.session-id"]; delete s.terminals[0].labels["dori.pi.session-file"]; });
+    expect(await transport.findPi(cfg, { ...spec, on: "oracle" })).toEqual(target);
+    expect(await transport.findPi(cfg, { ...spec, instance: "unrelated", on: "oracle" })).toBeUndefined();
+    expect(calls().filter(c => c.args[0] === "run")).toHaveLength(1);
+    edit(s => { s.terminals[0].labels["dori.pi.session-id"] = "replaced"; });
+    await expect(transport.findPi(cfg, { ...spec, on: "oracle" })).rejects.toThrow("session identity");
+  });
+  test.each(["model", "sessionId", "sessionFile", "cwd"])("discovery refuses changed launch %s without cleanup", async field => {
+    await transport.startPi(cfg, spec);
+    const changed = { ...spec, [field]: field === "cwd" || field === "sessionFile" ? "/other" : "other" };
+    await expect(transport.findPi(cfg, changed)).rejects.toThrow();
+    expect(calls().some(c => ["kill", "rm"].includes(c.args[0]!))).toBe(false);
+    expect(calls().filter(c => c.args[0] === "run")).toHaveLength(1);
+  });
+  test("discovery re-reads stale listing labels and refuses multiple exact launches", async () => {
+    await transport.startPi(cfg, spec);
+    edit(s => { s.terminals.push({ ...s.terminals[0], address: "t8" }); });
+    await expect(transport.findPi(cfg, spec)).rejects.toThrow("ambiguous");
+    edit(s => { s.terminals.pop(); s.terminals[0].labels["dori.pi.fingerprint"] = "stale"; });
+    await expect(transport.findPi(cfg, spec)).rejects.toThrow("fingerprint");
+    expect(calls().some(c => ["kill", "rm"].includes(c.args[0]!))).toBe(false);
+  });
+  test.each(["shell", "keep", "reason"])("stale Pi labels cannot authorize mutation of a recovery %s", async mode => {
+    const target = await transport.startPi(cfg, spec);
+    edit(s => {
+      if (mode === "shell") s.terminals[0].foreground.name = "zsh";
+      if (mode === "keep") s.terminals[0].keep = true;
+      if (mode === "reason") s.terminals[0].reason = "holder_lost";
+      s.hostCalls = [];
+    });
+    await expect(transport.stopPi(target)).rejects.toThrow("recovery");
+    await expect(transport.callPi(target, "hold")).rejects.toThrow("recovery");
+    await expect(transport.findPi(cfg, spec)).rejects.toThrow("recovery");
+    expect(state().hostCalls).toHaveLength(0);
+    expect(calls().some(c => ["kill", "rm"].includes(c.args[0]!))).toBe(false);
   });
 });

@@ -19,6 +19,23 @@ const bundleDir = mkdtempSync(join(tmpdir(), "pi-lead-bundle-"));
 let handleLead: typeof import("../src/pi/lead.ts").handleLead;
 let restoreLead: typeof import("../src/pi/lead.ts").restoreLead;
 const transport = {
+  async exitedPi(target: PiTarget) {
+    calls.push({ action: "exited", target });
+    if (failure === "exited") throw new Error("observation unavailable");
+    const host = hosts.get(target.address);
+    if (host && host.instance !== target.instance) throw new Error("Host identity lost");
+    return !host || host.state === "exited";
+  },
+  async findPi(_cfg: unknown, spec: PiLaunch) {
+    calls.push({ action: "find", spec });
+    const matches = [...hosts.values()].filter(host => host.instance === spec.instance);
+    if (matches.length > 1) throw new Error("ambiguous launch");
+    if (!matches.length) return;
+    const host = matches[0]!;
+    if (host.machine !== spec.on || host.cwd !== spec.cwd || host.key !== spec.key || host.model !== spec.model || host.effort !== spec.effort ||
+      spec.sessionId && host.sessionId !== spec.sessionId || spec.sessionFile && host.sessionFile !== spec.sessionFile) throw new Error("Launch identity mismatch");
+    return targetOf(host);
+  },
   async inspectPiTerminal(_cfg: unknown, address: string) {
     calls.push({ action: "adopt" });
     const host = hosts.get(address); if (!host) throw new Error("No exact host");
@@ -40,12 +57,14 @@ const transport = {
     if (failure === "start") throw new Error("injected start");
     const host = addHost(`${spec.on ? `${spec.on}/` : ""}t${hosts.size + 1}`, spec.sessionId, spec.instance);
     Object.assign(host, { cwd: spec.cwd, machine: spec.on, sessionFile: spec.sessionFile ?? host.sessionFile, model: spec.model, effort: spec.effort });
+    if (failure === "start-after-create") throw new Error("lost launch acknowledgement");
     return targetOf(host);
   },
   async stopPi(target: PiTarget) {
     calls.push({ action: "stop", target });
     if (failure === "stop") throw new Error("injected stop");
-    hosts.get(target.address)!.state = "stopped";
+    hosts.get(target.address)!.state = failure === "stop-after-exit" ? "exited" : "stopped";
+    if (failure === "stop-after-exit") throw new Error("lost stop acknowledgement");
   },
 };
 beforeAll(async () => {
@@ -53,7 +72,7 @@ beforeAll(async () => {
   const built = await Bun.build({ entrypoints: [resolve(import.meta.dir, "../src/pi/lead.ts")], target: "bun", plugins: [{ name: "lead-fixture-transport", setup(build) {
     build.onResolve({ filter: /^\.\/transport\.ts$/ }, () => ({ path: "transport", namespace: "lead-fixture" }));
     build.onLoad({ filter: /.*/, namespace: "lead-fixture" }, () => ({ loader: "js", contents:
-      'const t=globalThis[Symbol.for("iyen.pi-lead.test.transport")]; export const startPi=(...a)=>t.startPi(...a); export const stopPi=(...a)=>t.stopPi(...a); export const inspectPiTerminal=(...a)=>t.inspectPiTerminal(...a); export const callPi=(...a)=>t.callPi(...a);' }));
+      'const t=globalThis[Symbol.for("iyen.pi-lead.test.transport")]; export const exitedPi=(...a)=>t.exitedPi(...a); export const findPi=(...a)=>t.findPi(...a); export const startPi=(...a)=>t.startPi(...a); export const stopPi=(...a)=>t.stopPi(...a); export const inspectPiTerminal=(...a)=>t.inspectPiTerminal(...a); export const callPi=(...a)=>t.callPi(...a);' }));
   } }] });
   if (!built.success) throw new AggregateError(built.logs, "Could not build Pi lead fixture");
   const file = join(bundleDir, "lead.mjs"); await Bun.write(file, built.outputs[0]!);
@@ -88,7 +107,8 @@ async function attach(address = "oracle/t1") {
 }
 async function handoffFixture() {
   const { host: old } = await attach(), before = await lane(), target = addHost("t2");
-  for (const id of ["chosen", "retained"]) mail(id, { attachmentInstance: before.runtime.hostInstanceId });
+  for (const id of ["chosen", "retained"]) mail(id, { attachmentInstance: before.runtime.hostInstanceId,
+    metadata: { piTarget: targetOf(old), piGeneration: before.runtime.generation, custom: "preserve" } });
   mail("history", { attachmentInstance: "unattached-lead" });
   return { old, target, before, args: { address: target.address, sessionId: target.sessionId, fromInstance: before.runtime.hostInstanceId, fromGeneration: before.runtime.generation, mailIds: ["chosen"], operationId: "handoff-1" } };
 }
@@ -198,6 +218,7 @@ test("handoff preview is read only; only selected never-attempted mail receives 
   const result = await handleLead(ctx, "lead-handoff", args, admin);
   expect(result.generation).toBe(before.runtime.generation + 1);
   expect(ctx.inbox.get("chosen")?.attachmentInstance).toBe(result.instance);
+  expect(ctx.inbox.get("chosen")?.metadata).toEqual({ piTarget: result.lead.pi, piGeneration: result.generation, custom: "preserve" });
   expect(ctx.inbox.get("retained")?.attachmentInstance).toBe(before.runtime.hostInstanceId);
   expect(result.lead.piLead.excludedInboxIds).toEqual(["retained", "history"]);
   expect(calls.filter(call => ["input", "stop", "hold"].includes(call.action))).toHaveLength(0);
@@ -228,6 +249,7 @@ for (const boundary of ["hold", "mail", "install", "release", "commit"] as const
     const result = await handleLead(ctx, "lead-handoff", args, admin);
     expect(result.generation).toBe(before.runtime.generation + 1);
     expect(ctx.inbox.get("chosen")?.attachmentInstance).toBe(result.instance);
+    expect(ctx.inbox.get("chosen")?.metadata).toEqual({ piTarget: result.lead.pi, piGeneration: result.generation, custom: "preserve" });
     expect(ctx.inbox.get("during")?.attachmentInstance).toBe(before.runtime.hostInstanceId);
     expect(await handleLead(ctx, "lead-handoff", args, admin)).toEqual(result);
   });
@@ -319,4 +341,85 @@ test("restart status validates operation ownership and unchanged original sender
   await expect(handleLead(ctx, "lead-restart-status", { operationId: "restart-1" }, { role: "lane", key: "lane-a", instance: "wrong" })).rejects.toThrow("capability");
   ctx.inbox.mark("owner-message", { ownerUser: "forged" });
   await expect(handleLead(ctx, "lead-restart-status", { operationId: "restart-1" }, admin)).rejects.toThrow("authorization changed");
+});
+
+test("managed start-pending discovers a created host after a lost acknowledgement without relaunch", async () => {
+  failure = "start-after-create";
+  await expect(handleLead(ctx, "pi", { on: "oracle" }, admin)).rejects.toThrow("lost launch");
+  ctx = context(); failure = undefined;
+  const result = await handleLead(ctx, "pi", { on: "oracle" }, admin);
+  expect(result.lead.pi.machine).toBe("oracle"); expect(result.lead.dispatchBlocked).toBe(false);
+  expect(calls.filter(call => call.action === "start")).toHaveLength(1);
+  expect(ctx.operations.list().every(row => row.state === "sent")).toBe(true);
+});
+test("restart stop-pending needs HC exit proof even when host reports stopped", async () => {
+  const { host } = await attach(); await owner(); failure = "stop";
+  await expect(handleLead(ctx, "lead-restart", restartArgs, admin)).rejects.toThrow("injected stop");
+  failure = undefined; host.state = "stopped"; ctx = context();
+  expect(await handleLead(ctx, "lead-restart-status", { operationId: "restart-1" }, admin)).toMatchObject({ phase: "stop-pending", problem: "exit-unconfirmed" });
+  expect(calls.filter(call => call.action === "start")).toHaveLength(0);
+  host.state = "exited";
+  expect(await handleLead(ctx, "lead-restart-status", { operationId: "restart-1" }, admin)).toMatchObject({ restarted: true });
+  expect(calls.filter(call => call.action === "start")).toHaveLength(1);
+});
+test("restart lost stop acknowledgement advances from positive exit evidence after cold restore", async () => {
+  await attach(); await owner(); failure = "stop-after-exit";
+  await expect(handleLead(ctx, "lead-restart", restartArgs, admin)).rejects.toThrow("lost stop");
+  ctx = context(); failure = undefined; await restoreLead(ctx);
+  expect(await handleLead(ctx, "lead-restart-status", { operationId: "restart-1" }, admin)).toMatchObject({ restarted: true });
+  expect(calls.filter(call => call.action === "stop")).toHaveLength(1);
+});
+test("restart unavailable HC observation keeps the recorded operation held", async () => {
+  await attach(); await owner(); failure = "stop";
+  await expect(handleLead(ctx, "lead-restart", restartArgs, admin)).rejects.toThrow("injected stop");
+  ctx = context(); failure = "exited";
+  expect(await handleLead(ctx, "lead-restart-status", { operationId: "restart-1" }, admin)).toMatchObject({ phase: "stop-pending", problem: "observation-unavailable" });
+  expect((await lane()).dispatchBlocked).toBe(true);
+  expect(calls.filter(call => call.action === "start")).toHaveLength(0);
+});
+test("restart start-pending recovers only its exact recorded launch after a lost acknowledgement", async () => {
+  const { host } = await attach(); await owner(); failure = "start-after-create";
+  await expect(handleLead(ctx, "lead-restart", restartArgs, admin)).rejects.toThrow("lost launch");
+  ctx = context(); failure = undefined; await restoreLead(ctx);
+  const result = await handleLead(ctx, "lead-restart-status", { operationId: "restart-1" }, admin);
+  expect(result).toMatchObject({ restarted: true, sessionId: host.sessionId, generation: 2 });
+  expect(result.lead.pi.sessionFile).toBe(host.sessionFile);
+  expect(calls.filter(call => call.action === "start")).toHaveLength(1);
+});
+test("managed detached stop can recover after positive exit even if its acknowledgement was lost", async () => {
+  const first = await handleLead(ctx, "pi", { on: "oracle" }, admin); failure = "stop-after-exit";
+  const args = { instance: first.instance, generation: first.generation, stop: true };
+  await expect(handleLead(ctx, "lead-detach", args, admin)).rejects.toThrow("lost stop");
+  failure = undefined; ctx = context();
+  const resumed = await handleLead(ctx, "pi", {}, admin);
+  expect(resumed.lead.pi.sessionId).toBe(first.lead.pi.sessionId);
+  expect(resumed.lead.pi.machine).toBe("oracle");
+  expect(calls.filter(call => call.action === "start")).toHaveLength(2);
+});
+test("cold handoff repairs attachment-only metadata from an interrupted older write", async () => {
+  const { args, before } = await handoffFixture();
+  const originalUpdate = ctx.registry.update.bind(ctx.registry); let armed = true;
+  ctx.registry.update = async (key, fn) => {
+    const result = await originalUpdate(key, fn);
+    if (armed) { armed = false; throw new Error("crash after hold"); }
+    return result;
+  };
+  await expect(handleLead(ctx, "lead-handoff", args, admin)).rejects.toThrow("crash");
+  const op = ctx.operations.get("pi-lead:handoff-1")!.metadata as any;
+  ctx.inbox.mark("chosen", { attachmentInstance: op.nextInstance });
+  ctx = context(); await restoreLead(ctx);
+  const result = await handleLead(ctx, "lead-handoff", args, admin);
+  expect(ctx.inbox.get("chosen")?.metadata).toEqual({ piTarget: result.lead.pi, piGeneration: before.runtime.generation + 1, custom: "preserve" });
+  expect(ctx.inbox.get("retained")?.metadata).toEqual({ piTarget: before.pi, piGeneration: before.runtime.generation, custom: "preserve" });
+});
+test("handoff rejects changed selected metadata on cold replay", async () => {
+  const { args } = await handoffFixture();
+  // Prepare first, then fail at the second (replacement) inspect.
+  const save = ctx.operations.put.bind(ctx.operations);
+  ctx.operations.put = row => { const result = save(row); failure = "inspect"; return result; };
+  await expect(handleLead(ctx, "lead-handoff", args, admin)).rejects.toThrow("injected inspect");
+  ctx.inbox.mark("chosen", { metadata: { custom: "changed" } });
+  ctx = context(); failure = undefined;
+  await expect(handleLead(ctx, "lead-handoff", args, admin)).rejects.toThrow("payload changed");
+  expect((await lane()).dispatchBlocked).toBe(true);
 });

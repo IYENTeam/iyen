@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import type { Ran, RunOptions } from "../run.ts";
 import type { PiConfig, PiLaunch, PiMachine, PiTarget } from "./types.ts";
 
@@ -110,7 +110,22 @@ try {
 finally { if (temp) { try { fs.unlinkSync(temp); } catch {} } }
 `;
 
-type Terminal = { address: string; state: string; cwd: string; labels: Record<string, string>; foreground?: { cwd?: string } };
+type Terminal = { address: string; state: string; cwd: string; labels: Record<string, string>;
+  reason?: string | null; keep?: boolean; foreground?: { cwd?: string; name?: string } | null };
+type Listing = Terminal[] | { terminals: Terminal[]; machines?: { name: string; state?: string; status?: string }[] };
+function listingRows(value: Listing, on?: string): Terminal[] {
+  const rows = Array.isArray(value) ? value : value?.terminals;
+  if (!Array.isArray(rows)) throw new Error("Invalid Pi terminal listing; outcome unknown");
+  if (on && (Array.isArray(value) || !value.machines?.some(machine => machine.name === on && (machine.state ?? machine.status) === "connected")))
+    throw new Error("Pi machine observation unavailable; outcome unknown");
+  return rows;
+}
+async function listing(on?: string, timeoutMs = RPC_MS): Promise<Terminal[]> {
+  return listingRows(parsed<Listing>(await hc(["ls", "--all", "--json"], { timeoutMs }), "Pi terminal listing"), on);
+}
+function finalExit(value: Terminal): boolean {
+  return value.state === "finished" && ["exited", "killed"].includes(value.reason ?? "");
+}
 function launchLabels(target: Omit<PiTarget, "address" | "sessionId" | "sessionFile">): Record<string, string> {
   return { "dori.managed": "1", "dori.backend": "hc-pi", [`${LABEL}instance`]: target.instance, [`${LABEL}key`]: target.key,
     [`${LABEL}cwd`]: target.cwd, [`${LABEL}control-dir`]: target.controlDir, [`${LABEL}node`]: target.node, [`${LABEL}fingerprint`]: fingerprint(target) };
@@ -119,6 +134,11 @@ function verifyTerminal(terminal: Terminal, target: Omit<PiTarget, "sessionId" |
   if (!terminal || terminal.address !== target.address || !["live", "finished"].includes(terminal.state) || live && terminal.state !== "live" || terminal.cwd !== target.cwd ||
     terminal.foreground?.cwd && terminal.foreground.cwd !== target.cwd ||
     Object.entries(launchLabels(target)).some(([key, value]) => terminal.labels?.[key] !== value)) throw new Error("Pi terminal address/labels/fingerprint/cwd mismatch");
+  // HC can retain labels while replacing a lost program with a recovery shell.
+  // Those labels never grant authority over the replacement program.
+  if (terminal.state === "live" && (terminal.keep === true || terminal.reason != null ||
+    !terminal.foreground?.name || !["node", "nodejs", basename(target.node)].includes(terminal.foreground.name)))
+    throw new Error("Pi terminal program identity/recovery mismatch; target retained");
 }
 async function terminal(target: Omit<PiTarget, "sessionId" | "sessionFile">, live = true, timeoutMs = RPC_MS): Promise<Terminal> {
   const value = parsed<Terminal>(await hc(["get", "--json", target.address], { timeoutMs }), "Pi terminal inspection");
@@ -151,44 +171,86 @@ export async function callPi<T = any>(target: PiTarget, action: string, args?: a
   return hostCall<T>(target, action, args);
 }
 
-async function removeTerminal(target: Omit<PiTarget, "sessionId" | "sessionFile">, kill: boolean, timeoutMs: number): Promise<void> {
+/** Positive HC evidence only: a failed get is followed by an unfiltered,
+ * connected-machine listing. Transport failure is never evidence of absence. */
+async function observedTerminal(target: Omit<PiTarget, "sessionId" | "sessionFile">, timeoutMs = RPC_MS): Promise<Terminal | undefined> {
+  const result = await hc(["get", "--json", target.address], { timeoutMs });
+  if (result.code === 0) {
+    const value = parsed<Terminal>(result, "Pi terminal inspection");
+    verifyTerminal(value, target, false);
+    return value;
+  }
+  const rows = await listing(target.machine, timeoutMs);
+  if (rows.some(row => row.address === target.address)) throw new Error("Pi terminal inspection failed; outcome unknown");
+  for (const row of rows) {
+    if (addressMachine(row.address) !== target.machine) continue;
+    const full = parsed<Terminal>(await hc(["get", "--json", row.address], { timeoutMs }), "Pi terminal absence reconciliation");
+    if (full.address !== row.address) throw new Error("Pi terminal address mismatch; outcome unknown");
+    if (full.labels?.[`${LABEL}instance`] === target.instance || full.labels?.[`${LABEL}fingerprint`] === fingerprint(target))
+      throw new Error("Pi launch identity exists at another address; exit unconfirmed");
+  }
+}
+export async function exitedPi(target: PiTarget): Promise<boolean> {
+  validateTarget(target);
+  const value = await observedTerminal(target);
+  if (!value) return true;
+  verifySessionLabels(value, target);
+  if (value.state === "live") return false;
+  if (!finalExit(value)) throw new Error("Pi terminal exit unconfirmed; target retained");
+  return true;
+}
+async function removeTerminal(target: Omit<PiTarget, "sessionId" | "sessionFile"> & Partial<Pick<PiTarget, "sessionId" | "sessionFile">>, kill: boolean, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  const before = await terminal(target, false, Math.max(1, deadline - Date.now()));
+  const check = async () => {
+    const value = await observedTerminal(target, Math.max(1, deadline - Date.now()));
+    if (value && target.sessionId && target.sessionFile) verifySessionLabels(value, target as PiTarget);
+    return value;
+  };
+  const before = await check();
+  if (!before) return;
   if (before.state === "live" && kill) {
-    parsed<unknown>(await hc(["kill", "--json", target.address], { timeoutMs: Math.max(1, deadline - Date.now()) }), "Pi terminal cleanup");
+    // A fresh host proof is required even for cleanup of our own failed start.
+    verifySnapshot(await hostCall(target, "inspect", {}, Math.max(1, deadline - Date.now())), target);
+    const fresh = await check();
+    if (!fresh) return;
+    if (fresh.state === "live") parsed<unknown>(await hc(["kill", "--json", target.address], { timeoutMs: Math.max(1, deadline - Date.now()) }), "Pi terminal cleanup");
   }
   for (;;) {
     if (Date.now() >= deadline) throw new Error("Pi terminal exit unconfirmed; target retained");
-    let value: Terminal;
-    try { value = await terminal(target, false, Math.max(1, deadline - Date.now())); }
+    let value: Terminal | undefined;
+    try { value = await check(); }
     catch (error) {
       if (Date.now() >= deadline) throw new Error("Pi terminal exit unconfirmed; target retained", { cause: error });
       throw error;
     }
-    if (value.state !== "live") break;
+    if (!value) return;
+    if (value.state !== "live") {
+      if (!finalExit(value)) throw new Error("Pi terminal exit unconfirmed; target retained");
+      break;
+    }
     if (Date.now() >= deadline) throw new Error("Pi terminal exit unconfirmed; target retained");
     await Bun.sleep(Math.min(100, deadline - Date.now()));
   }
   parsed<unknown>(await hc(["rm", "--json", target.address], { timeoutMs: Math.max(1, deadline - Date.now()) }), "Pi terminal removal");
 }
 export async function stopPi(target: PiTarget): Promise<void> {
-  const result = await callPi<{ stopped: boolean }>(target, "stop");
-  if (result?.stopped !== true) throw new Error("Pi stop unconfirmed; target retained");
+  if (!await exitedPi(target)) {
+    const result = await callPi<{ stopped: boolean }>(target, "stop");
+    if (result?.stopped !== true) throw new Error("Pi stop unconfirmed; target retained");
+  }
   await removeTerminal(target, false, 5_000);
 }
 
 async function launches(target: Omit<PiTarget, "address" | "sessionId" | "sessionFile">): Promise<Terminal[]> {
-  const result = parsed<Terminal[] | { terminals: Terminal[] }>(await hc(["ls", "--all", "--json", "--label", `${LABEL}fingerprint=${fingerprint(target)}`]), "Pi launch reconciliation");
-  const all = Array.isArray(result) ? result : result?.terminals;
-  if (!Array.isArray(all)) throw new Error("Invalid Pi terminal listing");
+  const all = await listing(target.machine);
   // hc ls may include multiple machines; an unqualified address is never a remote match.
   const matches: Terminal[] = [];
   for (const row of all) {
     if (addressMachine(row.address) !== target.machine) continue;
     // hc ls omits labels in its compact JSON. Inspect the returned exact
     // address before deciding whether a previous launch already exists.
-    const full = row.labels ? row : parsed<Terminal>(await hc(["get","--json",row.address]), "Pi terminal reconciliation");
-    if (full.labels?.[`${LABEL}fingerprint`] === fingerprint(target)) {
+    const full = parsed<Terminal>(await hc(["get","--json",row.address]), "Pi terminal reconciliation");
+    if (full.labels?.[`${LABEL}fingerprint`] === fingerprint(target) || full.labels?.[`${LABEL}instance`] === target.instance) {
       verifyTerminal(full, { ...target, address: row.address }, false);
       matches.push(full);
     }
@@ -203,6 +265,35 @@ function leadInstructions(cfg: PiConfig): string {
   const persona = dir ? ["IDENTITY.md","SOUL.md","USER.md"].map(file => join(dir,file))
     .filter(path => existsSync(path)).map(path => readFileSync(path,"utf8")) : [];
   return [...persona, skill, "Use the scoped iyen executable in PATH wherever these instructions refer to BRIDGE."].join("\n\n");
+}
+/** Discover only the recorded launch and attest its native identity. Missing
+ * session labels can be completed after fresh host proof; never launch here. */
+export async function findPi(cfg: PiConfig, spec: PiLaunch): Promise<PiTarget | undefined> {
+  const machine = machineConfig(cfg, spec.on);
+  if (![spec.instance, spec.key, spec.model, spec.effort].every(nonempty) || !absolute(spec.cwd) ||
+    !["lead", "lane"].includes(spec.role) || spec.role === "lead" && spec.key !== "lead" || spec.role === "lane" && spec.key === "lead" ||
+    spec.sessionId !== undefined && !nonempty(spec.sessionId) || spec.sessionFile !== undefined && !absolute(spec.sessionFile)) throw new Error("Invalid Pi recovery launch identity");
+  const base = { machine: spec.on, instance: spec.instance, cwd: spec.cwd, key: spec.key, controlDir: control(machine, spec.instance), node: machine.node };
+  const found = await launches(base);
+  if (found.length > 1) throw new Error("Pi launch outcome ambiguous; exact target retained");
+  if (!found.length) return;
+  const pending = { ...base, address: found[0]!.address };
+  const value = await terminal(pending);
+  const snapshot = await hostCall<any>(pending, "inspect");
+  verifySnapshot(snapshot, { ...pending, sessionId: spec.sessionId, sessionFile: spec.sessionFile });
+  if (snapshot.model !== spec.model || snapshot.effort !== spec.effort || !["idle", "running", "waiting_input", "waiting_approval"].includes(snapshot.state))
+    throw new Error("Pi recovered launch model/effort/state mismatch");
+  const target = { ...pending, sessionId: snapshot.sessionId, sessionFile: snapshot.sessionFile };
+  const assertLabels = (row: Terminal) => {
+    if (row.labels[`${LABEL}session-id`] !== undefined && row.labels[`${LABEL}session-id`] !== target.sessionId ||
+      row.labels[`${LABEL}session-file`] !== undefined && row.labels[`${LABEL}session-file`] !== target.sessionFile) throw new Error("Pi terminal session identity mismatch");
+  };
+  assertLabels(value);
+  const fresh = await terminal(target); assertLabels(fresh);
+  if (fresh.labels[`${LABEL}session-id`] === undefined || fresh.labels[`${LABEL}session-file`] === undefined)
+    parsed<unknown>(await hc(["label", "--json", target.address, `${LABEL}session-id=${target.sessionId}`, `${LABEL}session-file=${target.sessionFile}`]), "Pi recovery session labeling");
+  verifySessionLabels(await terminal(target), target);
+  return target;
 }
 export async function startPi(cfg: PiConfig, spec: PiLaunch): Promise<PiTarget> {
   const machine = machineConfig(cfg, spec.on);
