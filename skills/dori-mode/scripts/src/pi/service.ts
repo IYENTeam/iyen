@@ -15,6 +15,7 @@ import { statusOf, type Lane } from "../registry.ts";
 import { piSocket } from "./client.ts";
 import { deliverPiMail, handleCommon, inspectPiTarget, piFailures, piTarget, putPiMail } from "./common.ts";
 import { createPiContext } from "./context.ts";
+import { PiController } from "./controller.ts";
 import { acceptPiIngress, startPiIngress } from "./ingress.ts";
 import { pollPiDialogs } from "./dialogs.ts";
 import { handlePiWatchdogNotification } from "./maintenance.ts";
@@ -54,14 +55,15 @@ export class PiService {
   private readonly queue = new SerialQueue();
   private nextWatch = 0;
   private nextObservation = 0;
-  constructor(readonly ctx: PiContext) {}
+  private readonly controller: PiController;
+  constructor(readonly ctx: PiContext) { this.controller = new PiController(ctx); }
 
   handle(action: string, args: Record<string, any>, caller: PiCaller = { role: "admin" }) {
-    return this.queue.run("state", () => this.dispatch(action, args, caller));
+    return this.queue.run("state", () => this.controller.run(action, () => this.dispatch(action, args, caller)));
   }
 
   ingress(source: string, event: unknown) {
-    return this.queue.run("state", () => acceptPiIngress(this.ctx,source,event,(action,args) => this.dispatch(action,args,{ role: "admin" })));
+    return this.queue.run("state", () => this.controller.run("ingress", () => acceptPiIngress(this.ctx,source,event,(action,args) => this.controller.run(action, () => this.dispatch(action,args,{role:"admin"})))));
   }
 
   private async dispatch(action: string, args: Record<string, any>, caller: PiCaller): Promise<any> {
@@ -69,7 +71,7 @@ export class PiService {
     if (caller.role !== "admin") {
       const lane = caller.key && await this.ctx.registry.read(caller.key);
       if (!lane || !lane.pi || !lane.runtime || lane.runtime.hostInstanceId !== caller.instance || lane.runtime.state === "stopped" || statusOf(lane) === "closed" || lane.piLead?.detachedAt) throw new Error("Pi session capability expired");
-      if (action === "cli") return scopedCli(this.ctx, args, caller, (name, data) => this.dispatch(name, data, caller));
+      if (action === "cli") return scopedCli(this.ctx, args, caller, (name, data) => this.controller.run(name, () => this.dispatch(name, data, caller)));
       if (caller.role === "lane") {
         if (!laneControls.has(action) || (args.key ?? caller.key) !== caller.key || lane.role === "lead") throw new Error("Command is outside this lane");
         args = { ...args, key: caller.key };
@@ -90,7 +92,9 @@ export class PiService {
     if (!Array.isArray(requests)) throw new Error("Invalid Pi control queue");
     for (const request of requests) {
       if (!request || typeof request.id !== "string" || !request.id || request.id.length > 512) throw new Error("Invalid Pi request ID");
-      const id = createHash("sha256").update(JSON.stringify([target.instance, caller.instance, request.id])).digest("hex");
+      if (!request.binding || request.binding.serviceId !== this.controller.serviceId) throw new Error("Pi control service attachment expired");
+      await callPi(target, "claim-control", { id:request.id, _serviceBinding:request.binding });
+      const id = createHash("sha256").update(JSON.stringify([target.instance, caller.instance, request.binding, request.id])).digest("hex");
       const path = join(this.ctx.cfg.common.stateDir,"pi-controls",id + ".json");
       const signature = createHash("sha256").update(JSON.stringify([request.action,request.args])).digest("hex");
       // A crash after a side effect leaves an unknown result. Never dispatch
@@ -101,11 +105,11 @@ export class PiService {
         response = saved.signature === signature ? (saved.response ?? {error:"Control outcome unknown; reconcile before retry"}) : {error:"Control ID reused with different arguments"};
       } else {
         atomicJson(path, {signature});
-        try { response = { result: await this.dispatch(request.action, request.args, caller) }; }
+        try { response = { result: await this.controller.withControl(request.id, () => this.controller.run(request.action, () => this.dispatch(request.action, request.args, caller))) }; }
         catch (error) { response = { error: error instanceof Error ? error.message : "Pi command failed" }; }
         atomicJson(path, {signature,response});
       }
-      await callPi(target, "finish-control", {id:request.id,...response});
+      await callPi(target, "finish-control", {id:request.id,_serviceBinding:request.binding,...response});
     }
   }
 
@@ -154,7 +158,7 @@ export class PiService {
   }
 
   tick() {
-    return this.queue.run("state", async () => {
+    return this.queue.run("state", () => this.controller.run("tick", async () => {
       const ctx = this.ctx, errors: string[] = [];
       const phase = async (name: string, work: () => Promise<unknown>) => { try { await work(); } catch { errors.push(name); } };
       let open = await ctx.registry.open();
@@ -191,7 +195,7 @@ export class PiService {
         await phase(`input:${row.id}`, () => deliverPiMail(ctx, row.id));
       }
       if (errors.length) throw new Error(`Pi monitor incomplete: ${errors.join(", ")}`);
-    });
+    }));
   }
 }
 

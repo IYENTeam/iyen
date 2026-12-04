@@ -1,8 +1,13 @@
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import type { Ran, RunOptions } from "../run.ts";
 import type { PiConfig, PiLaunch, PiMachine, PiTarget } from "./types.ts";
+
+type ServiceCalls = (target: PiTarget, action: string, args: any) => Promise<any>;
+const serviceCalls = new AsyncLocalStorage<ServiceCalls>();
+export const withPiServiceCalls = <T>(authorize: ServiceCalls, effect: () => Promise<T>): Promise<T> => serviceCalls.run(authorize, effect);
 
 const HC = "hc";
 const RPC_MS = 35_000;
@@ -175,7 +180,8 @@ export async function callPi<T = any>(target: PiTarget, action: string, args?: a
   if (action === "inspect") return snapshot;
   // Recheck the terminal after the asynchronous identity read, before sending a mutation.
   verifySessionLabels(await terminal(target), target);
-  return hostCall<T>(target, action, args);
+  const authorize = serviceCalls.getStore();
+  return hostCall<T>(target, action, authorize ? await authorize(target, action, args) : args);
 }
 
 /** Positive HC evidence only: a failed get is followed by an unfiltered,
@@ -309,7 +315,7 @@ export async function startPi(cfg: PiConfig, spec: PiLaunch): Promise<PiTarget> 
   if (![spec.key, spec.instance, spec.model, spec.effort].every(nonempty) || !absolute(spec.cwd) || !["lead", "lane"].includes(spec.role) ||
     spec.role === "lead" && spec.key !== "lead" || spec.role === "lane" && spec.key === "lead" ||
     spec.sessionFile !== undefined && !absolute(spec.sessionFile) || spec.sessionId !== undefined && !nonempty(spec.sessionId)) throw new Error("Explicit Pi launch identity, cwd, model and effort required");
-  const base = { machine: spec.on, instance: spec.instance, cwd: spec.cwd, key: spec.key, controlDir: control(machine, spec.instance), node: machine.node };
+  const base = { ...(spec.on === undefined ? {} : { machine: spec.on }), instance: spec.instance, cwd: spec.cwd, key: spec.key, controlDir: control(machine, spec.instance), node: machine.node };
   if ((await launches(base)).length) throw new Error("Pi launch instance already exists; reconcile its exact target before retrying");
   // Check both paths and executable resolution on the selected machine before creating a terminal.
   const probe = await machineRun(cfg, spec.on, [machine.node, "-e", "const fs=require('node:fs');fs.accessSync(process.argv[1],fs.constants.X_OK)", machine.binary], { cwd: spec.cwd });
@@ -361,7 +367,7 @@ export async function inspectPiTerminal(cfg: PiConfig, address: string): Promise
   const on = addressMachine(address), machine = machineConfig(cfg, on);
   const value = parsed<Terminal>(await hc(["get", "--json", address]), "Pi terminal adoption");
   const labels = value?.labels;
-  const target: PiTarget = { machine: on, address, instance: labels?.[`${LABEL}instance`]!, key: labels?.[`${LABEL}key`]!,
+  const target: PiTarget = { ...(on === undefined ? {} : { machine: on }), address, instance: labels?.[`${LABEL}instance`]!, key: labels?.[`${LABEL}key`]!,
     cwd: labels?.[`${LABEL}cwd`]!, controlDir: labels?.[`${LABEL}control-dir`]!, node: labels?.[`${LABEL}node`]!,
     sessionId: labels?.[`${LABEL}session-id`]!, sessionFile: labels?.[`${LABEL}session-file`]! };
   validateTarget(target);

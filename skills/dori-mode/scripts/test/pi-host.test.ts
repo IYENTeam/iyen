@@ -1,9 +1,14 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { defaultConfig } from '../src/config.ts';
+import { createPiContext } from '../src/pi/context.ts';
+import { PiService } from '../src/pi/service.ts';
+import { restoreLead } from '../src/pi/lead.ts';
 const host = resolve(import.meta.dir, '../src/pi/host.mjs');
 const fixtures: { dir: string; process?: ReturnType<typeof spawn> }[] = [];
 const delay = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -190,6 +195,178 @@ test('host rejects Senpi and persisted session identity mismatch', async () => {
   writeFileSync(snap.sessionFile, bytes.replace('native-session', 'wrong-session'));
   await expect(good.call('operation', { operationId: 'one' })).rejects.toThrow('identity mismatch'); await good.stop();
 });
+
+test('explicit service transfer expires old queues, submissions, drains and ACKs', async () => {
+  const f = fixture(); await f.start();
+  const owner = { serviceId:'owner-service', attachment:'owner-attachment', token:'owner-token' };
+  const borrower = { serviceId:'borrower-service', attachment:'borrower-attachment', token:'borrower-token' };
+  await f.call('bind-service', {binding:owner});
+  const pending = f.call('control', {id:'old-control', action:'report', args:{text:'old'}}).then(value => ({value}), error => ({error:String(error)}));
+  const queued = await until(async () => { const q = await f.call('take-control', {_serviceBinding:owner}); return q.length && q; });
+  expect(queued[0].binding).toEqual(owner);
+  await f.call('bind-service', {binding:borrower});
+  expect(await pending).toMatchObject({error:expect.stringContaining('attachment expired')});
+  for (const action of ['take-control','claim-control','finish-control','input','hold','release','stop','approval']) {
+    await expect(f.call(action, {_serviceBinding:owner, id:'old-control', operationId:'stale', text:'never'})).rejects.toThrow('binding expired');
+  }
+  await expect(f.call('control', {id:'late-old', action:'report', args:{}, _serviceBinding:owner})).rejects.toThrow('binding expired');
+  await expect(f.call('bind-service', {binding:owner})).rejects.toThrow('binding expired');
+  expect(await f.call('take-control', {_serviceBinding:borrower})).toEqual([]);
+  expect(await f.call('operation', {operationId:'stale'})).toEqual({});
+  const fresh = f.call('control', {id:'fresh-control', action:'report', args:{text:'fresh'}});
+  await until(async () => (await f.call('take-control', {_serviceBinding:borrower})).length);
+  await f.call('claim-control', {id:'fresh-control', _serviceBinding:borrower});
+  await f.call('finish-control', {id:'fresh-control', result:{recorded:true}, _serviceBinding:borrower});
+  expect(await fresh).toEqual({recorded:true});
+  // Human input and hold remain available without borrowing a service token.
+  f.stdin('human task'); await until(() => f.output().includes('pi-entry:native-session:user-1'));
+  f.stdin('/hold'); await until(async () => (await f.call('inspect')).held);
+  await f.call('stop', {_interactive:true});
+});
+
+test('claimed dispatch fences transfer until ACK and same-service lifecycle can retire itself', async () => {
+  const f = fixture(); await f.start();
+  const a = {serviceId:'service-a', attachment:'attachment-a', token:'token-a'};
+  const b = {serviceId:'service-b', attachment:'attachment-b', token:'token-b'};
+  await f.call('bind-service', {binding:a});
+  const pending = f.call('control', {id:'executing', action:'report', args:{}});
+  await until(async () => (await f.call('take-control', {_serviceBinding:a})).length);
+  await f.call('claim-control', {id:'executing', _serviceBinding:a});
+  await expect(f.call('bind-service', {binding:b})).rejects.toThrow('execution in progress');
+  await expect(f.call('unbind-service', {_serviceBinding:a})).rejects.toThrow('execution in progress');
+  await f.call('finish-control', {id:'executing', result:'done', _serviceBinding:a}); expect(await pending).toBe('done');
+  await f.call('bind-service', {binding:b});
+  const retiring = f.call('control', {id:'retiring', action:'lead-detach', args:{}}).catch(String);
+  await until(async () => (await f.call('take-control', {_serviceBinding:b})).length);
+  await f.call('claim-control', {id:'retiring', _serviceBinding:b});
+  await f.call('unbind-service', {_serviceBinding:b, controlId:'retiring'});
+  expect(await retiring).toContain('attachment expired');
+  await expect(f.call('finish-control', {_serviceBinding:b, id:'retiring', result:true})).rejects.toThrow('binding expired');
+  await expect(f.call('control', {id:'detached', action:'report', args:{}})).rejects.toThrow('binding expired');
+  await f.call('stop', {_interactive:true});
+});
+
+test('host restart preserves the exact service capability and retired attachment tombstones', async () => {
+  const f = fixture(); await f.start();
+  const old = {serviceId:'same-service', attachment:'old', token:'old-token'};
+  const current = {...old, attachment:'new', token:'new-token'};
+  await f.call('bind-service', {binding:old}); await f.call('bind-service', {binding:current});
+  await f.call('stop', {_serviceBinding:current}); await until(() => f.process().exitCode !== null);
+  await f.start();
+  expect((await f.call('inspect')).serviceBinding).toEqual(current);
+  expect(await f.call('take-control', {_serviceBinding:current})).toEqual([]);
+  await expect(f.call('bind-service', {binding:old})).rejects.toThrow('binding expired');
+  await f.call('stop', {_serviceBinding:current});
+});
+
+test('shared native controller prevents transfer from overtaking an awaited mutation', async () => {
+  const {createServiceController} = await import(pathToFileURL(host).href);
+  const durable = {controls:{},serviceBinding:null as any};
+  const controller = createServiceController(durable,()=>{});
+  const a = {serviceId:'service-a',attachment:'attachment-a',token:'token-a'};
+  const b = {serviceId:'service-b',attachment:'attachment-b',token:'token-b'};
+  await controller.dispatch('bind-service',{binding:a});
+  let release!: () => void, started!: () => void;
+  const entered = new Promise<void>(resolve=>{started=resolve});
+  const barrier = new Promise<void>(resolve=>{release=resolve});
+  const mutation = controller.mutate({_serviceBinding:a},async()=>{started();await barrier;controller.assertMutation({_serviceBinding:a});});
+  await entered;
+  await expect(controller.dispatch('bind-service',{binding:b})).rejects.toThrow('mutation in progress');
+  await expect(controller.dispatch('unbind-service',{_serviceBinding:a})).rejects.toThrow('mutation in progress');
+  expect(durable.serviceBinding).toEqual(a);
+  release(); await mutation;
+  await controller.dispatch('bind-service',{binding:b});
+  await expect(controller.mutate({_serviceBinding:a},async()=>{})).rejects.toThrow('binding expired');
+  // A human operation uses the same in-flight fence while keeping native UI
+  // authority independent of whichever service currently owns the host.
+  await controller.mutate({_interactive:true},async()=>{});
+});
+
+test('two real PiService controllers route only through the current durable binding across restore and handoff', async () => {
+  const f = fixture(process.env.IYEN_PI_TEST_BINARY), next = fixture(process.env.IYEN_PI_TEST_BINARY);
+  const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+  // Only hc's terminal catalog/exec boundary is a fixture. Hosts, transport,
+  // registry, scoped dispatch, result journals, mailbox and services are real.
+  for (const [index, item] of [f,next].entries()) {
+    Object.assign(item.spec, {key:'lead', role:'lead', instance:`host-${index}`, cwd:f.dir,
+      controlDir:join(f.dir,hash(`host-${index}`)), sessionId:randomUUID(), effort:process.env.IYEN_PI_TEST_BINARY ? 'off' : item.spec.effort});
+    await item.start();
+  }
+  copyFileSync(host,join(f.dir,'host.mjs')); chmodSync(join(f.dir,'host.mjs'),0o600);
+  const node = realpathSync(Bun.which('node')!);
+  const terminals = [];
+  for (const [index, item] of [f,next].entries()) {
+    const snap = await item.call('inspect'), t = {...item.spec, ...snap, node, address:`t${41+index}`};
+    terminals.push({address:t.address,state:'live',cwd:f.dir,foreground:{cwd:f.dir}, labels:{
+      'dori.managed':'1','dori.backend':'hc-pi','dori.pi.instance':t.instance,'dori.pi.key':t.key,
+      'dori.pi.cwd':t.cwd,'dori.pi.control-dir':t.controlDir,'dori.pi.node':node,
+      'dori.pi.session-id':t.sessionId,'dori.pi.session-file':t.sessionFile,
+      'dori.pi.fingerprint':hash(['',t.instance,t.cwd,t.key,t.controlDir,node]),
+    }});
+  }
+  const bin = join(f.dir,'test-bin'); mkdirSync(bin);
+  writeFileSync(join(bin,'hc'), `#!${node}\nconst fs=require('node:fs'),cp=require('node:child_process');
+const argv=process.argv.slice(2), terminals=${JSON.stringify(terminals)};
+if(argv[0]==='get') {const t=terminals.find(t=>t.address===argv.at(-1));if(!t)process.exit(3);console.log(JSON.stringify(t));}
+else if(argv[0]==='exec') {const i=argv.indexOf('--'),a=argv.slice(i+1),r=cp.spawnSync(a[0],a.slice(1),{cwd:argv[argv.indexOf('--cwd')+1],input:fs.readFileSync(0),encoding:'utf8'});process.stdout.write(r.stdout||'');process.stderr.write(r.stderr||'');process.exit(r.status??1);}
+else process.exit(4);\n`,{mode:0o700});
+  const oldPath = process.env.PATH; process.env.PATH = `${bin}:${oldPath}`;
+  try {
+    const make = (name: string) => {
+      const common = {...defaultConfig(f.dir),stateDir:join(f.dir,name),defaultCwd:f.dir,ingress:[],closeAfterMin:10000,
+        hooks:{threadReply:[node,'-e','process.exit(0)']}};
+      return new PiService(createPiContext({common,local:{node,binary:f.spec.binary,root:f.dir,agentDir:f.spec.agentDir},machines:{}}));
+    };
+    const owner = make('owner'), borrower = make('borrower');
+    const attach = async (service: PiService, item = f, address = 't41') => service.handle('lead-attach', {address,sessionId:(await item.call('inspect')).sessionId});
+    await attach(owner);
+    const ownerBinding = (await f.call('inspect')).serviceBinding;
+    await attach(borrower);
+    const borrowerBinding = (await f.call('inspect')).serviceBinding;
+    expect(borrowerBinding.serviceId).not.toBe(ownerBinding.serviceId);
+    const reply = (item: ReturnType<typeof fixture>, id: string) => item.call('control', {id,action:'reply',args:{operationId:id,thread:'disposable-test-thread',text:id}});
+    const queued = reply(f,'borrowed-reply');
+    await until(async () => (await f.call('take-control',{_serviceBinding:borrowerBinding})).length);
+    await owner.tick(); expect(owner.ctx.outbox.list()).toHaveLength(0);
+    await borrower.tick(); expect(await queued).toEqual({sent:true});
+    expect(borrower.ctx.outbox.list().map(row=>row.id)).toEqual(['borrowed-reply']);
+    // Cold old-service restore cannot reclaim; current service restores using
+    // its saved token without rotating it or depending on a particular path.
+    const restoredOwner = new PiService(createPiContext(owner.ctx.cfg)); await restoreLead(restoredOwner.ctx);
+    await restoredOwner.tick(); expect((await f.call('inspect')).serviceBinding).toEqual(borrowerBinding);
+    const movedState = join(f.dir,'restored-service-location'); renameSync(borrower.ctx.cfg.common.stateDir,movedState);
+    const restored = new PiService(createPiContext({...borrower.ctx.cfg,common:{...borrower.ctx.cfg.common,stateDir:movedState}})); await restoreLead(restored.ctx);
+    const restoredReply = reply(f,'restored-reply');
+    await until(async () => (await f.call('take-control',{_serviceBinding:borrowerBinding})).length);
+    await restored.tick(); expect(await restoredReply).toEqual({sent:true});
+    expect((await f.call('inspect')).serviceBinding).toEqual(borrowerBinding);
+    const oldControl = reply(f,'expires-at-handoff').catch(String);
+    await until(async () => (await f.call('take-control',{_serviceBinding:borrowerBinding})).length);
+    const before = (await restored.ctx.registry.read('lead'))!;
+    await restored.handle('lead-handoff',{operationId:'ownership-handoff',fromInstance:before.runtime!.hostInstanceId,fromGeneration:before.runtime!.generation,
+      address:'t42',sessionId:(await next.call('inspect')).sessionId,mailIds:[]});
+    expect(await oldControl).toContain('attachment expired');
+    expect((await f.call('inspect')).serviceBinding).toBeNull();
+    expect((await next.call('inspect')).serviceBinding.serviceId).toBe(borrowerBinding.serviceId);
+    const after = (await restored.ctx.registry.read('lead'))!;
+    await restored.handle('lead-detach',{instance:after.runtime!.hostInstanceId,generation:after.runtime!.generation});
+    expect((await next.call('inspect')).serviceBinding).toBeNull();
+    await expect(next.call('control',{id:'detached',action:'reply',args:{}})).rejects.toThrow('binding expired');
+    await attach(restored,next,'t42');
+    expect((await next.call('inspect')).serviceBinding.token).not.toBe(borrowerBinding.token);
+    // The native CLI parser also carries lifecycle authority and the current
+    // executing control ID through nested service dispatch.
+    const currentBinding = (await next.call('inspect')).serviceBinding;
+    const lane = (await restored.ctx.registry.read('lead'))!;
+    const selfDetach = next.call('control',{id:'self-detach',action:'cli',args:{argv:['lead-detach','--instance',lane.runtime!.hostInstanceId,'--generation',String(lane.runtime!.generation)]}}).catch(String);
+    await until(async () => (await next.call('take-control',{_serviceBinding:currentBinding})).length);
+    await restored.tick(); expect(await selfDetach).toContain('attachment expired');
+    expect((await next.call('inspect')).serviceBinding).toBeNull();
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH; else process.env.PATH=oldPath;
+    await f.call('stop',{_interactive:true}); await next.call('stop',{_interactive:true});
+  }
+},30000);
 
 const upstreamBinary = process.env.IYEN_PI_TEST_BINARY;
 test.skipIf(!upstreamBinary)('real upstream 1.8 RPC boots isolated control and rejects missing credentials safely', async () => {

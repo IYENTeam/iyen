@@ -44,6 +44,9 @@ export async function call(controlDir, instance, action, args = {}, timeout = TI
   const manifest = read(join(controlDir, 'host.json'));
   if (manifest.instance !== instance || !manifest.pid || manifest.stopped) throw new Error('Pi host instance mismatch or stopped');
   process.kill(manifest.pid, 0);
+  // Capture once, before enqueueing: a handoff between this read and dispatch
+  // must reject the old native submission rather than restamp it for its heir.
+  if (action === 'control' && !Object.hasOwn(args, '_serviceBinding')) args = { ...args, _serviceBinding: manifest.serviceBinding ?? null };
   const id = randomUUID(), requests = join(controlDir, 'requests'), responses = join(controlDir, 'responses');
   const requestPath = join(requests, id + '.json'), responsePath = join(responses, id + '.json');
   atomic(requestPath, { instance, bootId: manifest.bootId, action, args });
@@ -122,6 +125,98 @@ function writeBridge(controlDir, instance) {
   return extension;
 }
 
+// Shared by the RPC host and the interactive native Pi extension. All queue
+// ownership transitions are synchronous and persisted before yielding. A
+// claimed dispatch blocks transfer until ACK; only its own lifecycle may retire
+// it. A crashed service must reconcile its saved journal before transfer.
+export function createServiceController(durable, persist, publishBinding = () => {}, isStopping = () => false) {
+  const sameBinding = (a, b) => isDeepStrictEqual(a ?? null, b ?? null);
+  const assertService = params => {
+    if (Object.hasOwn(durable, 'serviceBinding') && (!durable.serviceBinding || !sameBinding(durable.serviceBinding, params._serviceBinding))) throw new Error('Pi service binding expired');
+  };
+  const assertMutation = params => { if (params._interactive !== true) assertService(params); };
+  const expireControls = () => {
+    for (const request of Object.values(durable.controls)) if (!request.done) Object.assign(request, { done: true, error: 'Pi service attachment expired' });
+  };
+  const prune = () => {
+    let changed = false;
+    for (const request of Object.values(durable.controls)) {
+      if (!request.done && request.id !== durable.executingControl && request.expiresAt <= Date.now()) {
+        Object.assign(request, { done: true, error: 'Scoped control expired' });
+        changed = true;
+      }
+    }
+    if (changed) persist();
+  };
+  let mutationsInFlight = 0;
+  const mutate = async (params, effect) => {
+    assertMutation(params); mutationsInFlight++;
+    try { return await effect(); } finally { mutationsInFlight--; }
+  };
+  async function dispatch(action, params) {
+    prune();
+    if (action === 'bind-service') {
+      const binding = params.binding;
+      if (!binding || Object.keys(binding).sort().join(',') !== 'attachment,serviceId,token' || ![binding.serviceId, binding.attachment, binding.token].every(v => typeof v === 'string' && v.length > 0 && v.length < 1024)) throw new Error('Invalid Pi service binding');
+      if (sameBinding(binding, durable.serviceBinding)) return { bound: true };
+      if (mutationsInFlight) throw new Error('Pi mutation in progress; retry explicit transfer');
+      if (own(durable.retiredBindings || {}, binding.token)) throw new Error('Pi service binding expired');
+      if (durable.executingControl && !(params.controlId === durable.executingControl && binding.serviceId === durable.serviceBinding?.serviceId)) throw new Error('Pi control execution in progress; reconcile before transfer');
+      durable.retiredBindings ??= {};
+      if (durable.serviceBinding) put(durable.retiredBindings, durable.serviceBinding.token, true);
+      expireControls(); durable.executingControl = undefined; durable.serviceBinding = binding;
+      persist(); publishBinding(); return { bound: true };
+    }
+    if (action === 'unbind-service') {
+      assertService(params);
+      if (mutationsInFlight) throw new Error('Pi mutation in progress; retry explicit detach');
+      if (durable.executingControl && params.controlId !== durable.executingControl) throw new Error('Pi control execution in progress; reconcile before detach');
+      durable.retiredBindings ??= {};
+      if (durable.serviceBinding) put(durable.retiredBindings, durable.serviceBinding.token, true);
+      expireControls(); durable.executingControl = undefined; durable.serviceBinding = null;
+      persist(); publishBinding(); return { detached: true };
+    }
+    if (action === 'control') {
+      assertService(params);
+      const id = params.id || randomUUID(), action = required(params.action, 'control action');
+      if (typeof id !== 'string' || !params.args || typeof params.args !== 'object' || Array.isArray(params.args)) throw new Error('Invalid scoped control request');
+      const args = { ...params.args };
+      if (['launch', 'adopt', 'input', 'reply', 'work-start', 'recover', 'reopen', 'approval-respond'].includes(action)) args.operationId ??= id;
+      let request = own(durable.controls, id);
+      if (request && !sameBinding(request.binding, params._serviceBinding)) throw new Error('Pi control attachment expired');
+      if (request && (request.action !== action || JSON.stringify(request.args) !== JSON.stringify(args))) throw new Error('Control ID reused with different payload');
+      if (!request) { request = put(durable.controls, id, { id, action, args, expiresAt: Date.now() + 115_000, binding: params._serviceBinding ?? null }); persist(); }
+      const deadline = Date.now() + 115_000;
+      while (!request.done && !isStopping() && Date.now() < deadline) await sleep(25);
+      if (!request.done) throw new Error('Scoped control pending; inspect the same request ID before retry');
+      if (request.error) throw new Error(request.error); return request.result ?? null;
+    }
+    if (action === 'take-control') {
+      assertService(params);
+      return Object.values(durable.controls).filter(r => !r.done && sameBinding(r.binding, durable.serviceBinding)).map(({ id, action, args, binding }) => ({ id, action, args, binding }));
+    }
+    if (action === 'claim-control') {
+      assertService(params);
+      const id = required(params.id, 'id'), request = own(durable.controls, id);
+      if (!request || request.done || !sameBinding(request.binding, params._serviceBinding)) throw new Error('Pi control attachment expired');
+      if (durable.executingControl && durable.executingControl !== id) throw new Error('Another Pi control is executing');
+      durable.executingControl = id; persist(); return { claimed: true };
+    }
+    if (action === 'finish-control') {
+      assertService(params);
+      const request = own(durable.controls, required(params.id, 'id')); if (!request) throw new Error('Unknown control request');
+      if (!sameBinding(request.binding, params._serviceBinding)) throw new Error('Pi control attachment expired');
+      const result = { done: true, ...(params.error !== undefined ? { error: String(params.error) } : { result: params.result ?? null }) };
+      if (request.done && JSON.stringify({ done: true, ...(request.error !== undefined ? { error: request.error } : { result: request.result }) }) !== JSON.stringify(result)) throw new Error('Control result conflicts with acknowledged result');
+      Object.assign(request, result); if (durable.executingControl === request.id) durable.executingControl = undefined;
+      persist(); return { acknowledged: true };
+    }
+    throw new Error(`Unknown Pi service control: ${action}`);
+  }
+  const actions = new Set(['bind-service', 'unbind-service', 'control', 'take-control', 'claim-control', 'finish-control']);
+  return { handles: action => actions.has(action), dispatch, assertMutation, mutate };
+}
+
 async function serve(raw) {
   const spec = { ...raw };
   for (const key of ['key', 'instance', 'cwd', 'binary', 'model', 'effort', 'controlDir']) required(spec[key], key);
@@ -148,6 +243,10 @@ async function serve(raw) {
   let durable = existsSync(statePath) ? read(statePath) : { instance: spec.instance, held: false, operations: {}, controls: {} };
   if (durable.instance !== spec.instance) throw new Error('Persisted state belongs to another instance');
   const persist = () => atomic(statePath, durable);
+  const serviceController = createServiceController(durable, persist, () => {
+    if (existsSync(manifestPath)) atomic(manifestPath, { ...read(manifestPath), serviceBinding: durable.serviceBinding });
+  }, () => stopping);
+  const { assertMutation } = serviceController;
   persist();
   const sessionFile = spec.sessionFile || prior?.sessionFile;
   if (spec.sessionFile && !existsSync(spec.sessionFile)) throw new Error('Requested Pi session file is missing');
@@ -245,7 +344,7 @@ async function serve(raw) {
     pruneApprovals();
     return { ...identity, threadId: identity.sessionId, state: stopping ? 'stopped' : failed ? 'failed' : approvals.size ? 'waiting_approval' : running ? 'running' : 'idle',
       steerReady: running && !durable.held && !failed && !approvals.size && !stopping && !Object.values(durable.operations).some(op => !op.entryId),
-      activeTurnId, goal: null, held: durable.held, inputReady: !durable.held && !failed && !running && !approvals.size && !stopping };
+      activeTurnId, goal: null, serviceBinding: durable.serviceBinding ?? null, held: durable.held, inputReady: !durable.held && !failed && !running && !approvals.size && !stopping };
   }
   async function input(params) {
     const operationId = required(params.operationId, 'operationId'), text = required(params.text, 'text');
@@ -254,6 +353,7 @@ async function serve(raw) {
       throw new Error('Input outcome unknown; operation will not be replayed');
     }
     await refresh();
+    assertMutation(params);
     const canSteer = params.steer === true && snapshot().steerReady;
     if (!snapshot().inputReady && !canSteer) throw new Error('Pi runtime is held, busy, failed or awaiting approval');
     if (Object.entries(durable.operations).some(([id, op]) => !op.entryId && !reconcile(id).turnId)) throw new Error('An unresolved input prevents further dispatch');
@@ -287,29 +387,14 @@ async function serve(raw) {
     })();
     return closing;
   }
-  async function dispatch(action, params) {
+  async function dispatch(action, params, guarded = false) {
+    if (!guarded && ['input', 'hold', 'release', 'stop', 'approval'].includes(action)) {
+      return serviceController.mutate(params, () => dispatch(action, params, true));
+    }
+    if (serviceController.handles(action)) return serviceController.dispatch(action, params);
+    if (['input', 'hold', 'release', 'stop', 'approval'].includes(action)) assertMutation(params);
     if (action === 'failures') return failures();
     if (action === 'operation') return reconcile(params.operationId, params.text);
-    if (action === 'control') {
-      const id = params.id || randomUUID(), action = required(params.action, 'control action');
-      if (typeof id !== 'string' || !params.args || typeof params.args !== 'object' || Array.isArray(params.args)) throw new Error('Invalid scoped control request');
-      const args = { ...params.args };
-      if (['launch', 'adopt', 'input', 'reply', 'work-start', 'recover', 'reopen', 'approval-respond'].includes(action)) args.operationId ??= id;
-      let request = own(durable.controls, id);
-      if (request && (request.action !== action || JSON.stringify(request.args) !== JSON.stringify(args))) throw new Error('Control ID reused with different payload');
-      if (!request) { request = put(durable.controls, id, { id, action, args }); persist(); }
-      const deadline = Date.now() + 115_000;
-      while (!request.done && !stopping && Date.now() < deadline) await sleep(25);
-      if (!request.done) throw new Error('Scoped control pending; inspect the same request ID before retry');
-      if (request.error) throw new Error(request.error); return request.result ?? null;
-    }
-    if (action === 'take-control') return Object.values(durable.controls).filter(r => !r.done).map(({ id, action, args }) => ({ id, action, args }));
-    if (action === 'finish-control') {
-      const request = own(durable.controls, required(params.id, 'id')); if (!request) throw new Error('Unknown control request');
-      const result = { done: true, ...(params.error !== undefined ? { error: String(params.error) } : { result: params.result ?? null }) };
-      if (request.done && JSON.stringify({ done: true, ...(request.error !== undefined ? { error: request.error } : { result: request.result }) }) !== JSON.stringify(result)) throw new Error('Control result conflicts with acknowledged result');
-      Object.assign(request, result); persist(); return { acknowledged: true };
-    }
     if (action === 'approvals') { pruneApprovals(); return [...approvals].map(([id, { request, expires }]) => ({ id, request, ...(expires ? {expiresAt: new Date(expires).toISOString()} : {}) })); }
     if (action === 'approval') {
       pruneApprovals(); const request = approvals.get(params.id)?.request; if (!request) throw new Error('Unknown or expired Pi UI request');
@@ -327,9 +412,9 @@ async function serve(raw) {
     if (action === 'hold') {
       // Fence synchronously before waiting for an in-flight input receipt.
       durable.held = true; persist();
-      return exclusive(async () => { await rpc('clear_queue'); await rpc('abort'); await refresh(); approvals.clear(); return snapshot(); });
+      return exclusive(async () => { assertMutation(params); await rpc('clear_queue'); await rpc('abort'); await refresh(); approvals.clear(); return snapshot(); });
     }
-    if (action === 'release') return exclusive(async () => { await refresh(); if (failed) throw new Error('Failed Pi runtime cannot be released'); durable.held = false; persist(); return snapshot(); });
+    if (action === 'release') return exclusive(async () => { await refresh(); assertMutation(params); if (failed) throw new Error('Failed Pi runtime cannot be released'); durable.held = false; persist(); return snapshot(); });
     if (action === 'stop') { await shutdown(); return { stopped: true }; }
     throw new Error(`Unknown Pi host action: ${action}`);
   }
@@ -363,14 +448,14 @@ async function serve(raw) {
       }
     };
     poller = setInterval(poll, 20);
-    atomic(manifestPath, { ...identity, pid: process.pid, bootId });
+    atomic(manifestPath, { ...identity, pid: process.pid, bootId, serviceBinding: durable.serviceBinding ?? null });
     output(`[Iyen Pi] ${spec.key} ${state.sessionId}\nText submits a prompt. /status /hold /release /approvals /approve ID JSON /quit\n`);
     lines(process.stdin, line => {
       const terminal = async () => {
-        if (line === '/quit') return dispatch('stop', {});
-        if (['/status', '/hold', '/release', '/approvals'].includes(line)) return dispatch(line === '/status' ? 'inspect' : line.slice(1), {});
-        if (line.startsWith('/approve ')) { const match = /^\/approve (\S+) (.+)$/.exec(line); if (!match) throw new Error('Use /approve ID JSON'); return dispatch('approval', { id: match[1], response: JSON.parse(match[2]) }); }
-        return dispatch('input', { operationId: randomUUID(), text: line });
+        if (line === '/quit') return dispatch('stop', { _interactive: true });
+        if (['/status', '/hold', '/release', '/approvals'].includes(line)) return dispatch(line === '/status' ? 'inspect' : line.slice(1), { _interactive: true });
+        if (line.startsWith('/approve ')) { const match = /^\/approve (\S+) (.+)$/.exec(line); if (!match) throw new Error('Use /approve ID JSON'); return dispatch('approval', { id: match[1], response: JSON.parse(match[2]), _interactive: true }); }
+        return dispatch('input', { operationId: randomUUID(), text: line, _interactive: true });
       };
       terminal().then(result => output(`\n[Iyen] ${JSON.stringify(result)}\n`), error => output(`\n[Iyen error] ${errorText(error)}\n`));
     });
