@@ -318,6 +318,11 @@ describe("Pi positive recovery evidence", () => {
     await expect(transport.findPi(cfg, spec)).rejects.toThrow("fingerprint");
     expect(calls().some(c => ["kill", "rm"].includes(c.args[0]!))).toBe(false);
   });
+  test("a Linux node thread name still identifies the Pi host program", async () => {
+    await transport.startPi(cfg, spec);
+    edit(s => { s.terminals[0].foreground.name = "node-MainThread"; });
+    expect(await transport.findPi(cfg, spec)).toBeDefined();
+  });
   test.each(["shell", "keep", "reason"])("stale Pi labels cannot authorize mutation of a recovery %s", async mode => {
     const target = await transport.startPi(cfg, spec);
     edit(s => {

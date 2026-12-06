@@ -135,6 +135,8 @@ function launchLabels(target: Omit<PiTarget, "address" | "sessionId" | "sessionF
   return { "dori.managed": "1", "dori.backend": "hc-pi", [`${LABEL}instance`]: target.instance, [`${LABEL}key`]: target.key,
     [`${LABEL}cwd`]: target.cwd, [`${LABEL}control-dir`]: target.controlDir, [`${LABEL}node`]: target.node, [`${LABEL}fingerprint`]: fingerprint(target) };
 }
+// Linux reports Node's main thread name (node-MainThread) as the foreground program.
+const isNodeProgram = (name: string, node: string) => ["node", "nodejs", basename(node)].some(program => name === program || name.startsWith(`${program}-`));
 function verifyTerminal(terminal: Terminal, target: Omit<PiTarget, "sessionId" | "sessionFile">, live = true): void {
   if (!terminal || terminal.address !== target.address || !["live", "finished"].includes(terminal.state) || live && terminal.state !== "live" || terminal.cwd !== target.cwd ||
     terminal.foreground?.cwd && terminal.foreground.cwd !== target.cwd ||
@@ -142,7 +144,7 @@ function verifyTerminal(terminal: Terminal, target: Omit<PiTarget, "sessionId" |
   // HC can retain labels while replacing a lost program with a recovery shell.
   // Those labels never grant authority over the replacement program.
   if (terminal.state === "live" && (terminal.keep === true || terminal.reason != null ||
-    !terminal.foreground?.name || !["node", "nodejs", basename(target.node)].includes(terminal.foreground.name)))
+    !terminal.foreground?.name || !isNodeProgram(terminal.foreground.name, target.node)))
     throw new Error("Pi terminal program identity/recovery mismatch; target retained");
 }
 async function terminal(target: Omit<PiTarget, "sessionId" | "sessionFile">, live = true, timeoutMs = RPC_MS): Promise<Terminal> {
