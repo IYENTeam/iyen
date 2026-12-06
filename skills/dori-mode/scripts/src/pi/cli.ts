@@ -71,6 +71,8 @@ export const piHelp = `iyen — native Pi messenger lead and lanes
   lesson add|list [KEY | --repository DIR] [--text-file FILE --evidence TEXT --event-id ID]
   heavy LABEL -- COMMAND ...
   send slack|telegram|discord --to TARGET --text TEXT [--thread ID] [--edit ID]
+  send slack --ref slack:CHANNEL/THREAD_TS --text TEXT
+  ingress slack                Socket Mode ingress adapter (run by iyen serve from config ingress)
   presence slack|discord | transcribe FILE | inbound slack [--loop MIN]
 
 Pi activation/handoff uses the exact native Pi session and terminal.
@@ -123,7 +125,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
   const rest = command ? argv.slice(1) : argv;
   const scopedInvocation = isPiScoped(env);
   const flags = parseArgs({ args: rest, allowPositionals: true, strict: true, options: Object.fromEntries([
-    ...["instance", "generation", "from-instance", "from-generation", "from-session-id", "address", "session-id", "on", "title", "brief", "done", "thread", "model", "effort", "repository", "request-id", "request", "source", "next-action", "notes", "outcome", "stage", "cwd", "pane", "evidence", "note", "loop", "to", "text", "edit", "text-file", "operation-id", "event-id", "kind", "thread-id", "from-thread-id", "session-file", "terminal-id", "response-file", "source-message-id", "state-dir", "handoff-file", "key", "box", "state", "expected-instance", "expected-generation", "expected-terminal-id"].map(k => [k, { type: "string" }]),
+    ...["instance", "generation", "from-instance", "from-generation", "from-session-id", "address", "session-id", "on", "title", "brief", "done", "thread", "model", "effort", "repository", "request-id", "request", "source", "next-action", "notes", "outcome", "stage", "cwd", "pane", "evidence", "note", "loop", "to", "ref", "text", "edit", "text-file", "operation-id", "event-id", "kind", "thread-id", "from-thread-id", "session-file", "terminal-id", "response-file", "source-message-id", "state-dir", "handoff-file", "key", "box", "state", "expected-instance", "expected-generation", "expected-terminal-id"].map(k => [k, { type: "string" }]),
     ...["stop", "write", "worktree", "transfer-confirmed", "dry-run", "apply", "help", "new-session", "no-mail", "json"].map(k => [k, { type: "boolean" }]),
     ["h", { type: "boolean" }],
     ["mail-id", { type: "string", multiple: true }],
@@ -152,7 +154,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
     return 0;
   }
   if (["prepare", "paths", "migrate"].includes(command)) { output(await deps.local(command, config, key, rest, opt, values)); return 0; }
-  if (!scopedInvocation && ["heavy", "send", "presence", "transcribe", "inbound"].includes(command)) { await deps.local(command, config, key, rest, opt, values); return Number(process.exitCode ?? 0); }
+  if (!scopedInvocation && ["heavy", "send", "presence", "transcribe", "inbound", "ingress"].includes(command)) { await deps.local(command, config, key, rest, opt, values); return Number(process.exitCode ?? 0); }
   const text = opt("text-file") ? await deps.readText(need("text-file")) : opt("text");
   const operationId = opt("operation-id") ?? crypto.randomUUID();
   const leadIdentity = () => ({ threadId: opt("thread-id"), pane: opt("pane"), cwd: opt("cwd"), sessionFile: opt("session-file"), terminalId: opt("terminal-id"), address: opt("address"), sessionId: opt("session-id"), instance: opt("instance"), on: opt("on") });

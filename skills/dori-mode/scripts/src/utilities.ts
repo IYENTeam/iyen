@@ -4,6 +4,7 @@ import { realClock, run } from "./run.ts";
 import { fetchHttp, MessengerError, UnsafeMessageError } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
 import { pollSlackInbound } from "./messenger/slack-inbound.ts";
+import { parseSlackThreadRef, runSlackIngress, SlackIngressSpool } from "./messenger/slack-ingress.ts";
 import { ThreadLedger } from "./messenger/thread-ledger.ts";
 import { slackPresence } from "./messenger/slack-presence.ts";
 import { Telegram } from "./messenger/telegram.ts";
@@ -34,9 +35,12 @@ switch (command) {
     }
     case "send": {
       const platform = key ?? die("send needs slack, telegram or discord");
-      const to = need("to");
+      const ref = opt("ref");
+      if (ref && platform !== "slack") die("--ref is a Slack thread reference");
+      const target = ref ? parseSlackThreadRef(ref) ?? die(`invalid Slack thread reference ${ref}`) : undefined;
+      const to = target?.channel ?? need("to");
       const text = need("text");
-      const thread = opt("thread");
+      const thread = target?.threadTs ?? opt("thread");
       const edit = opt("edit");
       const token = (name: string) => process.env[name] ?? die(`${name} is not set`);
       if (platform === "slack") {
@@ -87,6 +91,32 @@ switch (command) {
       console.log("INBOUND_READY slack");
       await every(loopMin, async () => {
         for (const i of await pollSlackInbound(slack, ledger, { selfUserId: me })) console.log(`INBOUND ${i.source} ${i.channel} ${i.threadTs ?? "-"} ${i.ts || "-"} ${i.user ?? "-"} ${JSON.stringify((i.text ?? "").slice(0, 200))}`);
+      });
+      break;
+    }
+    case "ingress": {
+      if (key !== "slack") die("ingress supports slack");
+      const env = (name: string) => process.env[name] ?? die(`${name} is not set`);
+      const owners = env("DORI_SLACK_OWNERS").split(",").map(id => id.trim()).filter(Boolean);
+      if (!owners.length) die("DORI_SLACK_OWNERS lists no user IDs");
+      const bot = new Slack(fetchHttp, realClock, { token: env("DORI_SLACK_TOKEN") });
+      const app = new Slack(fetchHttp, realClock, { token: env("DORI_SLACK_APP_TOKEN") });
+      const selfUserId = String((await bot.call("auth.test", {})).user_id ?? die("auth.test returned no user_id"));
+      await runSlackIngress({
+        connectionUrl: async () => String((await app.call("apps.connections.open", {})).url),
+        open: (url, handlers) => {
+          const ws = new WebSocket(url);
+          ws.addEventListener("message", event => handlers.message(String(event.data)));
+          ws.addEventListener("close", () => handlers.close());
+          ws.addEventListener("error", () => ws.close());
+          return { send: data => ws.send(data), close: () => ws.close() };
+        },
+        selfUserId, owners,
+        spool: new SlackIngressSpool(`${config.stateDir}/slack-ingress/pending.json`),
+        emit: line => { process.stdout.write(line + "\n"); },
+        acks: console,
+        sleep: ms => Bun.sleep(ms),
+        log: line => console.error(line),
       });
       break;
     }

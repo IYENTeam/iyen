@@ -48,6 +48,31 @@ with explicit installation authorization. Never overwrite an existing config
 with this example. Machine names must match Herdr Core discovery; remote
 failures must not silently fall back to local execution.
 
+## Slack
+
+`iyen ingress slack` is the Socket Mode ingress adapter; `iyen serve` runs it from the
+`ingress` config. It forwards DMs to the bot and @mentions of it from the listed owners
+only, keeps each event in `stateDir/slack-ingress/pending.json` until the service ACKs
+it, and re-emits pending events after a restart. Replies go through `hooks.threadReply`
+with the thread reference `slack:CHANNEL/THREAD_TS`.
+
+Create the Slack app from [slack-app-manifest.json](slack-app-manifest.json): Socket
+Mode on, bot events `message.im` and `app_mention`, the App Home messages tab enabled,
+and bot scopes `chat:write`, `im:history`, `im:read`, `app_mentions:read` and
+`channels:history`. Install it, then create an app-level token with
+`connections:write`. Start `iyen serve` with:
+
+```sh
+DORI_SLACK_TOKEN=xoxb-...       # bot token
+DORI_SLACK_APP_TOKEN=xapp-...   # app-level token
+DORI_SLACK_OWNERS=U0123,U0456   # owner user IDs, same as ingress owners
+```
+
+```json
+"ingress": [{"id": "slack", "command": ["/absolute/path/iyen", "ingress", "slack"], "owners": ["U0123"]}],
+"hooks": {"threadReply": ["/absolute/path/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
+```
+
 ## Start and operate
 
 ```sh
