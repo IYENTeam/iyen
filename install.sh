@@ -1,21 +1,42 @@
 #!/usr/bin/env bash
 # Installs the Iyen and dori-mode skills and the `dori` and `iyen` CLIs.
 # Usage: curl -fsSL https://raw.githubusercontent.com/changeroa/iyen/main/install.sh | bash
-# Needs: git, bun 1.3+, Python 3, Node.js, native Pi, hc. Optional env: DORI_SRC (clone dir), SKILLS_DIR (skill links), IYEN_PI_CONFIG (Pi config). Required: IYEN_PI_BINARY (absolute upstream CLI).
+# Needs: git, Python 3, Node.js with npm, Herdr Core. Installs bun and upstream Pi when missing.
+# Optional env: DORI_SRC (clone dir), SKILLS_DIR (skill links), IYEN_PI_CONFIG (Pi config),
+# IYEN_PI_BINARY (use this absolute upstream Pi CLI instead of installing one), IYEN_PI_PREFIX, IYEN_PI_VERSION.
 set -euo pipefail
 
 repo="https://github.com/changeroa/iyen.git"
 src="${DORI_SRC:-$HOME/.dori/src}"
 skills="${SKILLS_DIR:-$HOME/.agents/skills}"
+bin_dir="$HOME/.local/bin"
 
-command -v bun >/dev/null || { echo "bun is required: https://bun.sh" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "Python 3 is required for the process-safe attachment fence" >&2; exit 1; }
 command -v git >/dev/null || { echo "git is required" >&2; exit 1; }
 command -v node >/dev/null || { echo "Node.js is required for the native Pi host" >&2; exit 1; }
-command -v hc >/dev/null || { echo "Herdr Core (hc) is required" >&2; exit 1; }
-# Never discover `pi` from PATH: SenPI may own that command on this machine.
+if ! command -v bun >/dev/null; then
+  [ -x "$HOME/.bun/bin/bun" ] || curl -fsSL https://bun.sh/install | bash
+  export PATH="$HOME/.bun/bin:$PATH"
+fi
+# Herdr Core ships its CLI as herdr-core; Iyen calls it as hc.
+if ! command -v hc >/dev/null; then
+  hc_target="$(command -v herdr-core || true)"
+  [ -n "$hc_target" ] || { echo "Herdr Core is required: https://herdr.dev/core/" >&2; exit 1; }
+  mkdir -p "$bin_dir" && ln -s "$hc_target" "$bin_dir/hc"
+  export PATH="$bin_dir:$PATH"
+  echo "Linked $bin_dir/hc -> $hc_target"
+fi
+# Never discover `pi` from PATH: SenPI/OMO or another tool may own that command on this machine.
 pi_binary="${IYEN_PI_BINARY:-}"
-[ -n "$pi_binary" ] && [ -x "$pi_binary" ] || { echo "Set IYEN_PI_BINARY to the absolute upstream @earendil-works/pi-coding-agent 1.8.x executable (see README.md)" >&2; exit 1; }
+if [ -z "$pi_binary" ]; then
+  pi_prefix="${IYEN_PI_PREFIX:-$HOME/.local/share/iyen/upstream-pi}"
+  pi_binary="$pi_prefix/node_modules/.bin/pi"
+  if [ ! -x "$pi_binary" ]; then
+    command -v npm >/dev/null || { echo "npm is required to install upstream Pi" >&2; exit 1; }
+    npm install --silent --prefix "$pi_prefix" "@earendil-works/pi-coding-agent@${IYEN_PI_VERSION:-1.8.0}"
+  fi
+fi
+[ -x "$pi_binary" ] || { echo "Upstream Pi executable not found: $pi_binary" >&2; exit 1; }
 case "$pi_binary" in /*) ;; *) echo "IYEN_PI_BINARY must be an absolute executable path" >&2; exit 1 ;; esac
 node_binary="$(command -v node)"
 # Keep package identity, entry and version checks aligned with src/pi/host.mjs.
@@ -61,7 +82,7 @@ done
 config="$(bun -e 'const { piConfigPath } = await import(process.argv[1]); console.log(piConfigPath())' "$src/skills/dori-mode/scripts/src/pi/config.ts")"
 mkdir -p "$(dirname "$config")"
 if [ ! -f "$config" ]; then
-  IYEN_PI_BINARY="$pi_binary" bun -e 'const [modulePath, path, binary, node] = process.argv.slice(1); const { loadPiConfig } = await import(modulePath); const config = await loadPiConfig(); config.local = { ...config.local, binary, node }; await Bun.write(path, JSON.stringify({ ...config.common, runtime: { ...config.common.runtime, kind: "pi" }, local: config.local, machines: config.machines }, null, 2) + "\n")' "$src/skills/dori-mode/scripts/src/pi/config.ts" "$config" "$pi_binary" "$node_binary"
+  IYEN_PI_BINARY="$pi_binary" bun -e 'const [modulePath, path, binary, node] = process.argv.slice(1); const { loadPiConfig } = await import(modulePath); const config = await loadPiConfig(); config.local = { ...config.local, binary, node }; await Bun.write(path, JSON.stringify({ ...config.common, runtime: { ...config.common.runtime, kind: "pi", binary }, local: config.local, machines: config.machines }, null, 2) + "\n")' "$src/skills/dori-mode/scripts/src/pi/config.ts" "$config" "$pi_binary" "$node_binary"
 else
   echo "Preserved existing config: $config; verify its local.binary and machine paths before startup" >&2
 fi
