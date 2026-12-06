@@ -6,20 +6,114 @@
 관리합니다. 서비스는 정확한 머신/터미널/세션 식별자와 영속 메일 상태를
 관리합니다. 대기 상태나 수신 ACK만으로 전달·작업 완료를 판단하지 않습니다.
 
-Bun, Node.js, upstream Pi, Herdr Core 및 프로바이더·메신저 인증을 준비하세요.
+## 빠른 시작
 
-SenPI가 자신의 `pi` 명령을 유지하도록 원본 Pi를 별도 경로에 설치합니다.
-지원 패키지는 `@earendil-works/pi-coding-agent` **1.8.x**이며 예시는 1.8.0으로 고정합니다.
-설치기와 호스트는 심볼릭 링크를 해석하고 npm 패키지명·버전·CLI 진입점·보고 버전을
-검증합니다. 래퍼나 SenPI/OMP 실행 파일은 거부합니다.
+머신 한 대를 운영자 머신으로 설정합니다. 이 머신에서 서비스, Pi 리드, Slack 연결이
+모두 실행됩니다. 아래 단계는 새 Linux 머신에서 처음부터 끝까지 실제로 실행해 확인했습니다.
+
+### 1. 준비물
+
+git, Python 3, npm이 포함된 Node.js, [Herdr Core](https://herdr.dev/core/)
+(`hc` 또는 `herdr-core`)가 필요합니다. bun과 upstream Pi는 설치기가 직접 설치합니다.
+
+### 2. 설치
 
 ```sh
-npm install --prefix "$HOME/.local/share/iyen/upstream-pi" @earendil-works/pi-coding-agent@1.8.0
-export IYEN_PI_BINARY="$HOME/.local/share/iyen/upstream-pi/node_modules/.bin/pi"
-"$IYEN_PI_BINARY" --version
-# From the repository root; requires git, Bun 1.3+, Python 3, Node.js and hc:
-bash install.sh
+curl -fsSL https://raw.githubusercontent.com/changeroa/iyen/main/install.sh | bash
+# 또는 이 저장소를 클론했다면: bash install.sh
 ```
+
+설치기는 저장소를 `~/.dori/src`에 받고, `iyen`·`dori-mode` 스킬을
+`~/.agents/skills`에 연결하고, `iyen` CLI를 `~/.bun/bin`에 설치합니다. upstream Pi
+1.8.0은 `~/.local/share/iyen/upstream-pi`에 따로 설치하므로 PATH에 있는 `pi`
+(SenPI/OMO 등)는 건드리지도 쓰지도 않습니다. `~/.config/iyen/pi.json`은 없을 때만
+만듭니다. 설치 후 새 셸을 열어 `~/.bun/bin`이 PATH에 들어오게 한 뒤 확인하세요.
+
+```sh
+iyen doctor   # "ok": true 가 나오면 정상
+```
+
+### 3. 모델 프로바이더 로그인
+
+```sh
+~/.local/share/iyen/upstream-pi/node_modules/.bin/pi
+# Pi 안에서: /login → 프로바이더 선택 → 로그인 완료 → /quit
+```
+
+브라우저가 없는 머신에서는 "Copy code login"을 골라 표시되는 URL로 로그인한 뒤 코드를
+붙여넣습니다. Claude 구독을 Pi 같은 서드파티 하니스에서 쓰면 플랜 한도가 아니라
+Claude extra usage에서 토큰당 과금된다고 Pi가 안내합니다.
+
+### 4. Slack 앱 만들기
+
+1. <https://api.slack.com/apps> → **Create New App** → **Paste a manifest** →
+   워크스페이스를 고르고
+   [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)
+   내용을 붙여넣습니다(`name`은 바꿔도 됩니다).
+2. **Install App** → **Install to workspace** → **허용**. **Bot User OAuth Token**
+   (`xoxb-...`)을 복사합니다.
+3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**에서
+   `connections:write`를 추가해 생성하고 토큰(`xapp-...`)을 복사합니다.
+4. 내 Slack 멤버 ID를 확인합니다(프로필 → ⋯ → **멤버 ID 복사**, `U...`).
+   여기 적은 소유자만 이연에게 일을 시킬 수 있습니다.
+
+### 5. 설정
+
+토큰은 나만 읽을 수 있는 파일에 둡니다.
+
+```sh
+mkdir -p ~/.config/iyen && cat > ~/.config/iyen/slack.env <<'EOF'
+DORI_SLACK_TOKEN=xoxb-...
+DORI_SLACK_APP_TOKEN=xapp-...
+DORI_SLACK_OWNERS=U0123456789
+EOF
+chmod 600 ~/.config/iyen/slack.env
+```
+
+`~/.config/iyen/pi.json`에 Slack 어댑터와 답장 훅을 추가합니다. 경로는 절대 경로여야
+하니 `/home/you`를 내 홈 디렉터리로, 소유자 ID는 4단계에서 확인한 값으로 바꾸세요.
+
+```json
+"ingress": [{"id": "slack", "command": ["/home/you/.bun/bin/iyen", "ingress", "slack"], "owners": ["U0123456789"]}],
+"hooks": {"threadReply": ["/home/you/.bun/bin/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
+```
+
+### 6. 실행과 테스트
+
+```sh
+# 터미널 1: 서비스 (계속 실행해 두세요. hc 터미널이나 프로세스 관리자 권장)
+set -a; . ~/.config/iyen/slack.env; set +a
+iyen serve
+
+# 터미널 2: 리드를 띄우고 상태 확인
+iyen pi --model MODEL --effort low --cwd ~/iyen-work
+iyen health   # target.verified true, delivery "ready", ingress slack "running" 이면 정상
+```
+
+Slack에서 앱 이름을 검색해 **메시지** 탭에서 DM을 보내면 리드가 같은 스레드로
+답합니다. 멈출 때는 리드의 hc 터미널을 먼저 종료하고 `iyen serve`를 끕니다.
+
+### 문제 해결
+
+- `iyen health`에서 ingress가 `failed`이면 env 파일을 불러온 상태에서
+  `iyen ingress slack`을 직접 실행해 오류를 확인하세요(Ctrl+C로 종료).
+- hc 터미널 안에서 `env: 'bun': No such file or directory`가 나오면 bun 설치 전에
+  hc 서버가 떠 있던 경우입니다. PATH를 명시하거나(`hc run -- env PATH="$PATH" iyen serve`)
+  hc를 재시작하세요.
+- `Managed Pi launch outcome unknown`이 나오면 이전 실행이 호스트 터미널을 남긴
+  경우입니다. 그 터미널을 지우지 말고 같은 인자로 `iyen pi`를 다시 실행하면 서비스가
+  정리합니다.
+- `DORI_SLACK_OWNERS`에 없는 사람의 메시지는 의도적으로 무시합니다.
+
+## 고급 설정
+
+설치기는 bun이 없으면 설치하고, SenPI/OMO가 자신의 `pi` 명령을 유지하도록 원본 Pi를
+별도 경로(`~/.local/share/iyen/upstream-pi`)에 설치합니다. 지원 패키지는
+`@earendil-works/pi-coding-agent` **1.8.x**이며 기본으로 1.8.0을 설치합니다
+(`IYEN_PI_VERSION`, `IYEN_PI_PREFIX`). 이미 설치한 upstream Pi를 쓰려면
+`IYEN_PI_BINARY`에 CLI 절대 경로를 지정하세요. 설치기와 호스트는 심볼릭 링크를 해석하고
+npm 패키지명·버전·CLI 진입점·보고 버전을 검증합니다. 래퍼나 SenPI/OMP 실행 파일은 거부합니다.
+Herdr Core가 `herdr-core`로만 설치돼 있으면 `~/.local/bin/hc` 링크를 만듭니다.
 
 각 머신의 절대 경로로 아래 값을 바꾸세요. `node`도 절대 경로여야 합니다.
 수동 `bun link`는 설정을 만들지 않습니다. 설치기는 설정이 없을 때만 생성하고 기존 파일을 보존합니다.

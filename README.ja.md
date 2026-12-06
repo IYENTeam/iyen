@@ -6,20 +6,107 @@ Iyen のメッセンジャーリードとワーカーレーンは upstream Pi �
 Herdr Core (`hc`) で管理します。サービスは正確なマシン・端末・セッションと
 永続メール状態を管理します。待機状態や受信 ACK は配信・作業完了の証拠ではありません。
 
-Bun、Node.js、upstream Pi、Herdr Core とプロバイダー・メッセンジャー認証が必要です。
+## クイックスタート
 
-SenPI の `pi` コマンドを維持するため、オリジナルの Pi を別の場所にインストールします。
-対応パッケージは `@earendil-works/pi-coding-agent` **1.8.x**、例では 1.8.0 に固定します。
-インストーラーとホストはシンボリックリンクを解決し、npm パッケージ名・バージョン・
-CLI エントリー・報告バージョンを検証します。ラッパーや SenPI/OMP は拒否します。
+1 台のマシンをオペレーターにします。サービス、Pi リード、Slack 接続はすべてこのマシンで動きます。
+以下の手順は新しい Linux マシンで最初から最後まで実行して確認済みです。
+
+### 1. 前提
+
+git、Python 3、npm 付きの Node.js、[Herdr Core](https://herdr.dev/core/)（`hc` または `herdr-core`）。
+bun と upstream Pi はインストーラーが入れます。
+
+### 2. インストール
 
 ```sh
-npm install --prefix "$HOME/.local/share/iyen/upstream-pi" @earendil-works/pi-coding-agent@1.8.0
-export IYEN_PI_BINARY="$HOME/.local/share/iyen/upstream-pi/node_modules/.bin/pi"
-"$IYEN_PI_BINARY" --version
-# From the repository root; requires git, Bun 1.3+, Python 3, Node.js and hc:
-bash install.sh
+curl -fsSL https://raw.githubusercontent.com/changeroa/iyen/main/install.sh | bash
+# またはクローンしたリポジトリで: bash install.sh
 ```
+
+リポジトリを `~/.dori/src` に取得し、スキルを `~/.agents/skills` にリンクし、`iyen` CLI を
+`~/.bun/bin` に入れます。upstream Pi 1.8.0 は `~/.local/share/iyen/upstream-pi` に別途入れるので、
+PATH 上の `pi`（SenPI/OMO など）は使いません。`~/.config/iyen/pi.json` はない場合だけ作成します。
+新しいシェルを開いて確認します:
+
+```sh
+iyen doctor   # "ok": true なら正常
+```
+
+### 3. モデルプロバイダーにログイン
+
+```sh
+~/.local/share/iyen/upstream-pi/node_modules/.bin/pi
+# Pi の中で: /login → プロバイダー選択 → ログイン完了 → /quit
+```
+
+ブラウザのないマシンでは "Copy code login" を選び、表示されたコードを貼り付けます。Claude の
+サブスクリプションを Pi のようなサードパーティのハーネスで使うと、プランの上限ではなく Claude の
+extra usage からトークン単位で課金されると Pi が表示します。
+
+### 4. Slack アプリを作成
+
+1. <https://api.slack.com/apps> → **Create New App** → **Paste a manifest** でワークスペースを選び、
+   [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json) を貼り付けます（`name` は変更可）。
+2. **Install App** → **Install to workspace** → **許可**。**Bot User OAuth Token**（`xoxb-...`）をコピー。
+3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes** で
+   `connections:write` を追加して生成し、トークン（`xapp-...`）をコピー。
+4. 自分の Slack メンバー ID（プロフィール → ⋯ → **メンバー ID をコピー**、`U...`）を確認します。
+   ここに書いたオーナーだけが Iyen に作業を依頼できます。
+
+### 5. 設定
+
+```sh
+mkdir -p ~/.config/iyen && cat > ~/.config/iyen/slack.env <<'EOF'
+DORI_SLACK_TOKEN=xoxb-...
+DORI_SLACK_APP_TOKEN=xapp-...
+DORI_SLACK_OWNERS=U0123456789
+EOF
+chmod 600 ~/.config/iyen/slack.env
+```
+
+`~/.config/iyen/pi.json` に Slack アダプターと返信フックを追加します。パスは絶対パスで、
+`/home/you` と オーナー ID を自分の値に置き換えます:
+
+```json
+"ingress": [{"id": "slack", "command": ["/home/you/.bun/bin/iyen", "ingress", "slack"], "owners": ["U0123456789"]}],
+"hooks": {"threadReply": ["/home/you/.bun/bin/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
+```
+
+### 6. 起動とテスト
+
+```sh
+# ターミナル 1: サービス（hc ターミナルやプロセス管理で常駐）
+set -a; . ~/.config/iyen/slack.env; set +a
+iyen serve
+
+# ターミナル 2: リードを起動して確認
+iyen pi --model MODEL --effort low --cwd ~/iyen-work
+iyen health   # target.verified true、delivery "ready"、ingress slack "running" なら正常
+```
+
+Slack でアプリ名を検索し、**メッセージ** タブから DM を送るとリードが同じスレッドで返信します。
+止めるときはリードの hc ターミナルを先に終了し、次に `iyen serve` を止めます。
+
+### トラブルシューティング
+
+- `iyen health` で ingress が `failed`: env ファイルを読み込んだ状態で `iyen ingress slack` を
+  直接実行してエラーを確認します（Ctrl+C で終了）。
+- hc ターミナルで `env: 'bun': No such file or directory`: bun のインストール前に hc サーバーが
+  起動していました。PATH を明示する（`hc run -- env PATH="$PATH" iyen serve`）か hc を再起動します。
+- `Managed Pi launch outcome unknown`: 前回の起動がホストターミナルを残しています。削除せずに
+  同じ引数で `iyen pi` を再実行するとサービスが整理します。
+- `DORI_SLACK_OWNERS` にない人のメッセージは意図的に無視します。
+
+## 詳細設定
+
+インストーラーは bun がなければインストールし、SenPI/OMO の `pi` コマンドを維持するため
+オリジナルの Pi を別の場所（`~/.local/share/iyen/upstream-pi`）にインストールします。
+対応パッケージは `@earendil-works/pi-coding-agent` **1.8.x** で、既定では 1.8.0 を
+インストールします（`IYEN_PI_VERSION`、`IYEN_PI_PREFIX`）。既存の upstream Pi を使う場合は
+`IYEN_PI_BINARY` に CLI の絶対パスを指定します。インストーラーとホストはシンボリックリンクを
+解決し、npm パッケージ名・バージョン・CLI エントリー・報告バージョンを検証します。
+ラッパーや SenPI/OMP は拒否します。Herdr Core が `herdr-core` としてのみ入っている場合は
+`~/.local/bin/hc` リンクを作成します。
 
 各マシンの絶対パスに置き換えてください。`node` も絶対パスが必要です。
 手動の `bun link` は設定を作成しません。インストーラーは設定がない場合だけ作成し、既存ファイルを保持します。

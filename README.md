@@ -7,27 +7,117 @@ through Herdr Core (`hc`). The service owns durable registry/mail state and
 exact machine-qualified session bindings. Pi owns reasoning, tools and native
 turns. An idle terminal or inbox ACK is not a delivery receipt.
 
-## Install and start
+## Quick start
 
-Requirements: Bun, Node.js, upstream Pi, Herdr Core, and configured provider and
-messenger authentication. Use git for repository work and gh for GitHub signals.
+This sets up one machine as the operator: it runs the service, the Pi lead and
+the Slack connection. Every step below was run end to end on a fresh Linux box.
 
-Install original Pi into a separate prefix so SenPI can keep its own `pi` command.
-Iyen supports `@earendil-works/pi-coding-agent` **1.8.x**; the pinned example uses
-1.8.0. The installer and host resolve symlinks and verify the npm package name,
-version, CLI entry and reported version; a wrapper or SenPI/OMP binary is rejected.
+### 1. Prerequisites
+
+git, Python 3, Node.js with npm, and [Herdr Core](https://herdr.dev/core/)
+(`hc`, or `herdr-core`). The installer adds bun and upstream Pi itself.
+
+### 2. Install
 
 ```sh
-npm install --prefix "$HOME/.local/share/iyen/upstream-pi" @earendil-works/pi-coding-agent@1.8.0
-export IYEN_PI_BINARY="$HOME/.local/share/iyen/upstream-pi/node_modules/.bin/pi"
-"$IYEN_PI_BINARY" --version
-# From the repository root; requires git, Bun 1.3+, Python 3, Node.js and hc:
-bash install.sh
+curl -fsSL https://raw.githubusercontent.com/changeroa/iyen/main/install.sh | bash
+# or, from a clone of this repository: bash install.sh
 ```
 
-Set absolute paths on each selected machine. Replace the placeholders below;
-`node` must also be absolute. Manual `bun link` does not create this config.
-The installer creates it only when absent and preserves an existing file.
+The installer clones the repository to `~/.dori/src`, links the `iyen` and
+`dori-mode` skills into `~/.agents/skills`, installs the `iyen` CLI into
+`~/.bun/bin`, puts upstream Pi 1.8.0 in `~/.local/share/iyen/upstream-pi` (it
+never uses a `pi` already on PATH, so SenPI/OMO keeps its own), and writes
+`~/.config/iyen/pi.json` when it does not exist. Open a new shell afterwards so
+`~/.bun/bin` is on PATH, then check:
+
+```sh
+iyen doctor   # expect "ok": true
+```
+
+### 3. Log in to a model provider
+
+```sh
+~/.local/share/iyen/upstream-pi/node_modules/.bin/pi
+# inside Pi: /login, choose a provider, finish the login, then /quit
+```
+
+On a machine without a browser, pick the "copy code" login and paste the code
+back. Pi notes that a Claude subscription used from a third-party harness is
+billed per token from Claude extra usage, not from the plan limits.
+
+### 4. Create the Slack app
+
+1. Open <https://api.slack.com/apps> → **Create New App** → **Paste a manifest**,
+   choose your workspace and paste
+   [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)
+   (change `name` if you like).
+2. **Install App** → **Install to workspace** → **Allow**. Copy the
+   **Bot User OAuth Token** (`xoxb-...`).
+3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**,
+   add `connections:write`, generate, copy the token (`xapp-...`).
+4. Find your own Slack member ID (profile → ⋯ → **Copy member ID**, `U...`).
+   Only listed owners can give Iyen work.
+
+### 5. Configure
+
+Save the tokens where only you can read them:
+
+```sh
+mkdir -p ~/.config/iyen && cat > ~/.config/iyen/slack.env <<'EOF'
+DORI_SLACK_TOKEN=xoxb-...
+DORI_SLACK_APP_TOKEN=xapp-...
+DORI_SLACK_OWNERS=U0123456789
+EOF
+chmod 600 ~/.config/iyen/slack.env
+```
+
+Add the Slack adapter and the reply hook to `~/.config/iyen/pi.json`. Paths must
+be absolute; replace `/home/you` with your home directory and the owner ID with
+the one from step 4:
+
+```json
+"ingress": [{"id": "slack", "command": ["/home/you/.bun/bin/iyen", "ingress", "slack"], "owners": ["U0123456789"]}],
+"hooks": {"threadReply": ["/home/you/.bun/bin/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
+```
+
+### 6. Run and test
+
+```sh
+# Terminal 1: the service (keep it running, e.g. in an hc terminal or a process supervisor)
+set -a; . ~/.config/iyen/slack.env; set +a
+iyen serve
+
+# Terminal 2: start the lead, then check it
+iyen pi --model MODEL --effort low --cwd ~/iyen-work
+iyen health   # expect target.verified true, delivery "ready", ingress slack "running"
+```
+
+Send the app a direct message in Slack (search for the app name, open its
+**Messages** tab). The lead answers in the same thread. To stop, stop the lead's
+hc terminal and then `iyen serve`.
+
+### Troubleshooting
+
+- `iyen health` shows ingress `failed`: run the adapter by hand to see its
+  error, with the env file loaded: `iyen ingress slack` (Ctrl+C to stop).
+- `env: 'bun': No such file or directory` inside an hc terminal: the hc server
+  started before bun was installed. Pass PATH explicitly
+  (`hc run -- env PATH="$PATH" iyen serve`) or restart hc.
+- `Managed Pi launch outcome unknown`: an earlier start left a host terminal.
+  Keep that terminal and retry `iyen pi` with the same arguments so the service
+  can reconcile it; do not delete it first.
+- Messages from people not in `DORI_SLACK_OWNERS` are ignored on purpose.
+
+## Advanced setup
+
+The installer installs upstream Pi 1.8.0 by default (`IYEN_PI_VERSION`,
+`IYEN_PI_PREFIX`); set `IYEN_PI_BINARY` to use an existing upstream Pi CLI. The
+installer and host resolve symlinks and verify the npm package name, version,
+CLI entry and reported version; a wrapper or SenPI/OMP binary is rejected. When
+Herdr Core is installed only as `herdr-core`, the installer links
+`~/.local/bin/hc` to it. The installer creates `pi.json` only when absent and
+preserves an existing file. A full config with a remote worker machine:
 
 ```json
 {

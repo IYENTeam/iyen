@@ -6,20 +6,102 @@ Iyen 的消息主会话和工作通道使用 upstream Pi，通过 Herdr Core (`h
 服务保存准确的机器、终端、会话标识及持久消息状态。空闲状态或收件 ACK
 不能证明消息已送达原生会话，也不能证明任务完成。
 
-需要 Bun、Node.js、upstream Pi、Herdr Core，以及提供商和消息账户认证。
+## 快速开始
 
-将原版 Pi 安装到独立目录，让 SenPI 继续使用自己的 `pi` 命令。
-支持的包为 `@earendil-works/pi-coding-agent` **1.8.x**，示例固定为 1.8.0。
-安装器与主机会解析符号链接，并验证 npm 包名、版本、CLI 入口和报告版本；
-拒绝包装脚本及 SenPI/OMP 可执行文件。
+把一台机器设为操作机：服务、Pi 主导会话和 Slack 连接都在这台机器上运行。
+以下步骤已在一台全新的 Linux 机器上从头到尾实际跑通。
+
+### 1. 前提
+
+git、Python 3、带 npm 的 Node.js、[Herdr Core](https://herdr.dev/core/)（`hc` 或 `herdr-core`）。
+bun 和 upstream Pi 由安装器自动安装。
+
+### 2. 安装
 
 ```sh
-npm install --prefix "$HOME/.local/share/iyen/upstream-pi" @earendil-works/pi-coding-agent@1.8.0
-export IYEN_PI_BINARY="$HOME/.local/share/iyen/upstream-pi/node_modules/.bin/pi"
-"$IYEN_PI_BINARY" --version
-# From the repository root; requires git, Bun 1.3+, Python 3, Node.js and hc:
-bash install.sh
+curl -fsSL https://raw.githubusercontent.com/changeroa/iyen/main/install.sh | bash
+# 或在克隆的仓库中运行: bash install.sh
 ```
+
+安装器把仓库获取到 `~/.dori/src`，把技能链接到 `~/.agents/skills`，把 `iyen` CLI 安装到
+`~/.bun/bin`。upstream Pi 1.8.0 单独安装在 `~/.local/share/iyen/upstream-pi`，不会使用 PATH 上的
+`pi`（SenPI/OMO 等）。`~/.config/iyen/pi.json` 仅在不存在时创建。打开新的 shell 后检查:
+
+```sh
+iyen doctor   # 显示 "ok": true 即正常
+```
+
+### 3. 登录模型提供商
+
+```sh
+~/.local/share/iyen/upstream-pi/node_modules/.bin/pi
+# 在 Pi 中: /login → 选择提供商 → 完成登录 → /quit
+```
+
+没有浏览器的机器请选择 "Copy code login"，用显示的 URL 登录后粘贴代码。Pi 会提示：在 Pi 这类
+第三方工具中使用 Claude 订阅时，按 token 从 Claude extra usage 计费，而不是计入套餐额度。
+
+### 4. 创建 Slack 应用
+
+1. <https://api.slack.com/apps> → **Create New App** → **Paste a manifest**，选择工作区并粘贴
+   [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)（可修改 `name`）。
+2. **Install App** → **Install to workspace** → **允许**，复制 **Bot User OAuth Token**（`xoxb-...`）。
+3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**，添加
+   `connections:write` 并生成，复制令牌（`xapp-...`）。
+4. 查看自己的 Slack 成员 ID（个人资料 → ⋯ → **复制成员 ID**，`U...`）。只有这里列出的所有者
+   才能给 Iyen 派发工作。
+
+### 5. 配置
+
+```sh
+mkdir -p ~/.config/iyen && cat > ~/.config/iyen/slack.env <<'EOF'
+DORI_SLACK_TOKEN=xoxb-...
+DORI_SLACK_APP_TOKEN=xapp-...
+DORI_SLACK_OWNERS=U0123456789
+EOF
+chmod 600 ~/.config/iyen/slack.env
+```
+
+在 `~/.config/iyen/pi.json` 中加入 Slack 适配器和回复钩子。路径必须是绝对路径，请把
+`/home/you` 和所有者 ID 换成自己的值:
+
+```json
+"ingress": [{"id": "slack", "command": ["/home/you/.bun/bin/iyen", "ingress", "slack"], "owners": ["U0123456789"]}],
+"hooks": {"threadReply": ["/home/you/.bun/bin/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
+```
+
+### 6. 运行与测试
+
+```sh
+# 终端 1: 服务（请常驻运行，例如放在 hc 终端或进程管理器中）
+set -a; . ~/.config/iyen/slack.env; set +a
+iyen serve
+
+# 终端 2: 启动主导会话并检查
+iyen pi --model MODEL --effort low --cwd ~/iyen-work
+iyen health   # target.verified 为 true、delivery 为 "ready"、ingress slack 为 "running" 即正常
+```
+
+在 Slack 中搜索应用名，在 **消息** 标签页发送私信，主导会话会在同一线程回复。停止时先结束主导会话的
+hc 终端，再停止 `iyen serve`。
+
+### 故障排查
+
+- `iyen health` 中 ingress 为 `failed`：加载 env 文件后直接运行 `iyen ingress slack` 查看错误（Ctrl+C 结束）。
+- hc 终端中出现 `env: 'bun': No such file or directory`：hc 服务在安装 bun 之前就已启动。请显式传入
+  PATH（`hc run -- env PATH="$PATH" iyen serve`）或重启 hc。
+- `Managed Pi launch outcome unknown`：上次启动留下了主机终端。不要删除它，用相同参数重新运行
+  `iyen pi`，服务会自动对账。
+- 不在 `DORI_SLACK_OWNERS` 中的人发来的消息会被有意忽略。
+
+## 高级配置
+
+安装器会在缺少 bun 时自动安装，并将原版 Pi 安装到独立目录（`~/.local/share/iyen/upstream-pi`），
+让 SenPI/OMO 继续使用自己的 `pi` 命令。支持的包为 `@earendil-works/pi-coding-agent` **1.8.x**，
+默认安装 1.8.0（`IYEN_PI_VERSION`、`IYEN_PI_PREFIX`）。如需使用已安装的 upstream Pi，
+请将 `IYEN_PI_BINARY` 设为其 CLI 绝对路径。安装器与主机会解析符号链接，并验证 npm 包名、
+版本、CLI 入口和报告版本；拒绝包装脚本及 SenPI/OMP 可执行文件。若 Herdr Core 仅以
+`herdr-core` 安装，安装器会创建 `~/.local/bin/hc` 链接。
 
 将以下占位路径替换为各机器上的绝对路径，`node` 也必须使用绝对路径。
 手动 `bun link` 不会创建配置。安装器仅在配置不存在时创建，保留已有文件。
