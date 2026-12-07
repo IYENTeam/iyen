@@ -82,7 +82,8 @@ iyen setup discord --owner 123456789012345678
 
 Add `--ambient CHANNEL_ID` (repeatable) for channels whose ordinary conversation Iyen
 should follow as context, and `--guests` to let people other than the owner talk to
-it. Iyen puts an eyes reaction on every message addressed to it once received.
+it. Iyen puts an eyes reaction on every message addressed to it once received, and on
+Slack also on the owner's messages it takes in from an ambient channel.
 
 ### 6. Run and test
 

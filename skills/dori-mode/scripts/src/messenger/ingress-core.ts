@@ -79,6 +79,13 @@ export type IngressPipeDeps = {
 };
 
 /**
+ * Addressed messages always get the read receipt. On Slack, owner conversation the
+ * service accepted from an ambient channel gets it too; guest conversation never does.
+ */
+const readReceipt = (event: IngressEvent): boolean =>
+  event.metadata.kind !== "ambient" || (event.metadata.platform === "slack" && event.authority !== "guest");
+
+/**
  * An event is spooled before it is emitted and leaves the spool only when the
  * service acknowledges it, so an adapter crash re-emits instead of losing it.
  */
@@ -99,7 +106,7 @@ export const ingressPipe = (deps: IngressPipeDeps) => ({
       if (typeof id !== "string") continue;
       const event = deps.spool.get(id);
       deps.spool.remove(id);
-      if (event && event.metadata.kind !== "ambient")
+      if (event && readReceipt(event))
         await deps.react(event).catch(error => deps.log(`INGRESS_REACTION_FAILED ${id} ${error instanceof Error ? error.message : String(error)}`));
     }
   },

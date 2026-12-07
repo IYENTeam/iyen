@@ -10,7 +10,7 @@ description: Set up and operate the upstream Pi Iyen (이연) messenger lead and
 Reading permission and authenticated owner identity do not make every message a
 request to Iyen. In a group/channel, respond only to a direct Iyen address/request
 or an unambiguous continuation of an exchange or task with Iyen. A plan or status
-the owner shares with another participant is ambient context: do not reply, react, or treat it as a
+the owner shares with another participant is ambient context: do not reply, add reactions, or treat it as a
 new execution assignment. Ordinary DMs addressed to Iyen need no explicit mention.
 Use full conversational context; this is lead judgment, not a mention-only ingress
 filter. Preserve configured owner/channel grants and source validation.
@@ -25,9 +25,11 @@ share meaningful progress and the verified result. Avoid generic fixed start or
 finish prose. Local commentary is not a Slack reply.
 
 An `Ambient owner message` or `Ambient guest message` envelope is channel
-conversation Iyen overheard in a configured ambient channel. It carries no
-reaction and needs no reply: use it as context, and join in only when a short
-contribution is clearly useful and fits the conversation.
+conversation Iyen overheard in a configured ambient channel. It needs no reply:
+use it as context, and join in only when a short contribution is clearly useful
+and fits the conversation. On Slack the adapter puts the same eyes read receipt on
+an accepted ambient owner message; do not add another or remove it. Ambient guest
+messages and Telegram or Discord group conversation carry no reaction.
 
 Native `ask` and other runtime user-interaction dialogs remain available. In a messenger-attached session, the native interaction bridge forwards the actual pending question, choices or approval to the original owner thread and applies the owner's answer to that same waiting native request. This is a two-way runtime connection, not a ban on `ask` and not merely a promise to ask questions manually in chat. Preserve request IDs, session/controller generation, owner identity, source metadata and original thread. Reply with the advertised request token when required; never inject a dialog answer as a new model prompt. Workers expose their real pending dialogs through their scoped runtime rather than sending messenger messages themselves. A generic “yes” must not approve a different request or broader permission scope. Local resolution, expiration and session changes invalidate stale Slack answers; secret-entry dialogs are not a channel for collecting credentials. Until the matching native SDK is loaded and an actual owner roundtrip is verified, report the readiness limit honestly rather than claiming a messenger reply resolved a native dialog.
 

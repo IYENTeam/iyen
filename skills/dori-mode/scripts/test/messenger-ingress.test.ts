@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { admit, candidate, IngressSpool, parseThreadRef, type IngressEvent, type IngressPolicy } from "../src/messenger/ingress-core.ts";
+import { admit, candidate, ingressPipe, IngressSpool, parseThreadRef, type IngressEvent, type IngressPolicy } from "../src/messenger/ingress-core.ts";
 import { runSlackIngress, toSlackCandidate } from "../src/messenger/slack-ingress.ts";
 import { runTelegramIngress, toTelegramCandidate } from "../src/messenger/telegram-ingress.ts";
 import { DISCORD_INGRESS_INTENTS, runDiscordIngress, toDiscordCandidate } from "../src/messenger/discord-ingress.ts";
@@ -63,9 +63,9 @@ test("Slack DMs, mentions, replies in Iyen's threads and channel conversation ar
   for (const skipped of [msg({ bot_id: "B1" }), msg({ user: "UBOT" }), msg({ subtype: "message_changed" })]) expect(toSlackCandidate(skipped, "UBOT", known)).toBeNull();
 });
 
-test("Slack spools before the envelope ACK, reacts only to addressed messages, and keeps events until the service ACKs", temp(async dir => {
+test("Slack spools before the envelope ACK, reacts to accepted owner messages including channel conversation, and keeps events until the service ACKs", temp(async dir => {
   const spool = new IngressSpool(join(dir, "pending.json"));
-  const { emitted, reacted, deps } = pipeDeps(spool, { ambientChannels: ["C1"] });
+  const { emitted, reacted, deps } = pipeDeps(spool, { ambientChannels: ["C1"], allowGuests: true });
   const acks = ackStream(), sent: string[] = [];
   let deliver: (data: string) => void = () => {}, connected!: () => void;
   const ready = new Promise<void>(resolve => { connected = resolve; });
@@ -76,11 +76,13 @@ test("Slack spools before the envelope ACK, reacts only to addressed messages, a
   const frame = (envelope: string, event: unknown) => deliver(JSON.stringify({ type: "events_api", envelope_id: envelope, payload: { event } }));
   frame("E1", { type: "message", channel_type: "im", channel: "D1", user: OWNER, ts: "1.0", text: "do it" });
   frame("E2", { type: "message", channel_type: "channel", channel: "C1", user: OWNER, ts: "2.0", text: "fyi" });
-  expect(sent).toEqual([JSON.stringify({ envelope_id: "E1" }), JSON.stringify({ envelope_id: "E2" })]);
-  expect(emitted.map(e => [e.id, e.metadata.kind])).toEqual([["slack:D1:1.0", "dm"], ["slack:C1:2.0", "ambient"]]);
-  acks.ack("slack:D1:1.0"); acks.ack("slack:C1:2.0"); acks.end();
+  frame("E3", { type: "message", channel_type: "channel", channel: "C1", user: GUEST, ts: "3.0", text: "lunch?" });
+  frame("E4", { type: "message", channel_type: "channel", channel: "C2", user: OWNER, ts: "4.0", text: "elsewhere" });
+  expect(sent).toEqual(["E1", "E2", "E3", "E4"].map(envelope_id => JSON.stringify({ envelope_id })));
+  expect(emitted.map(e => [e.id, e.metadata.kind, e.authority])).toEqual([["slack:D1:1.0", "dm", undefined], ["slack:C1:2.0", "ambient", undefined], ["slack:C1:3.0", "ambient", "guest"]]);
+  acks.ack("slack:D1:1.0"); acks.ack("slack:C1:2.0"); acks.ack("slack:C1:3.0"); acks.end();
   await run;
-  expect(reacted).toEqual(["slack:D1:1.0"]);
+  expect(reacted).toEqual(["slack:D1:1.0", "slack:C1:2.0"]);
   expect(spool.list()).toEqual([]);
 }));
 
@@ -115,6 +117,20 @@ test("Telegram advances its update offset only after spooling and reacts once th
   acks.ack("telegram:1:5"); acks.end();
   await run; release();
   expect(reacted).toEqual(["telegram:1:5"]);
+}));
+
+test("Telegram and Discord group conversation still gets no reaction", temp(async dir => {
+  const spool = new IngressSpool(join(dir, "pending.json"));
+  const { reacted, deps } = pipeDeps(spool, { ambientChannels: ["-100", "22"] });
+  const pipe = ingressPipe(deps), acks = ackStream();
+  for (const event of [candidate("telegram", "-100", "9", "9", OWNER, "chat", "ambient"), candidate("discord", "22", "11", "11", OWNER, "chat", "ambient")]) {
+    expect(pipe.offer(event)).toBe(true);
+    acks.ack(event.id);
+  }
+  acks.end();
+  await pipe.drain(acks.iterable);
+  expect(reacted).toEqual([]);
+  expect(spool.list()).toEqual([]);
 }));
 
 test("Discord DMs, mentions, replies to the bot and channel conversation are told apart", () => {

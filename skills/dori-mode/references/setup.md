@@ -57,7 +57,9 @@ the channels listed in `ambientChannels`, marked as ambient so the lead treats i
 context rather than an assignment. Other people's messages pass only when
 `allowGuestConversations` is true, and then carry guest authority. Every event stays
 in `stateDir/<id>-ingress/pending.json` until the service accepts it, and the adapter
-then adds an eyes reaction to messages addressed to Iyen as a read receipt. Replies
+then adds an eyes reaction to messages addressed to Iyen as a read receipt. On Slack
+it also reacts to the owner's accepted ambient conversation; guest ambient messages
+and Telegram or Discord group conversation get no reaction. Replies
 go through `hooks.threadReply` (`iyen send --ref {thread}`); thread references look
 like `slack:CHANNEL/TS`, `telegram:CHAT/MESSAGE` and `discord:CHANNEL/MESSAGE`.
 
