@@ -10,9 +10,13 @@ import { mock } from "bun:test";
 import assert from "node:assert/strict";
 const root=ROOT,dir=process.argv[3],scenario=process.argv[2];
 let bad=false,fail=false,sends=0,answers=0,hooks=0;
-const native=new Map();
-mock.module(root+"pi/transport.ts",()=>({callPi:async(t,a,v)=>{
+const native=new Map(),holds=[];
+const transport=await import(root+"pi/transport.ts");
+const transportExports={...transport};
+mock.module(root+"pi/transport.ts",()=>({...transportExports,callPi:async(t,a,v)=>{
  if(a==="inspect")return {...t,instance:bad?"other":t.instance,state:"idle",held:false,model:"model",effort:"low"};
+ if(a==="hold"){holds.push(t.key);return {...t,state:"idle",held:true};}
+ if(a==="input"&&scenario==="slack-work"){sends++;return {turnId:"turn-"+v.operationId};}
  if(a==="operation"){const op=native.get(v.operationId);if(op&&op.text!==v.text)throw Error("payload mismatch");return op?{turnId:op.turnId}:{};}
  if(a==="approvals")return [{id:"ask",request:{kind:"permission"}}];
  if(a==="approval"){answers++;return {ok:true};}throw Error(a);
@@ -60,15 +64,26 @@ if(scenario==="slack-work"){
    if(String(url).includes("conversations.replies"))return Response.json({ok:true,messages:[{ts:"1.0"}]});
    assert.match(String(url),/chat.postMessage$/);posts.push(JSON.parse(init.body));return Response.json({ok:true,channel:"CPILOT",ts:"9.0"});
  };
- const actions=[];const accept=e=>acceptPiIngress(ctx,"slack",e,async (action,args)=>{actions.push([action,args]);await registry.update(args.key,l=>({...l,status:"paused"}));});
- const pause=(channel,type)=>make("UDELEGATE",channel,type,"iyen work pause worker");
- await registry.update("worker",l=>({...l,thread:"slack:CPILOT/1.0"}));
- for(const e of [pause("COTHER","channel"),pause("DPEER","im"),pause("CPILOT","im"),make("UGUEST","CPILOT","channel","iyen work pause worker")]) {
+ const {createPiContext}=await import(root+"pi/context.ts");
+ const {PiService}=await import(root+"pi/service.ts");
+ const pilot=createPiContext({...ctx.cfg,machines:{oracle:ctx.cfg.local}});
+ const service=new PiService(pilot),accept=e=>service.ingress("slack",e);
+ const pause=(channel,type,key="worker")=>make("UDELEGATE",channel,type,"iyen work pause "+key);
+ const thread="slack:CPILOT/1.0";
+ await pilot.registry.update("worker",l=>({...l,thread,machine:l.pi.machine,hcTerminal:l.pi.address,runtime:{...l.runtime,hostInstanceId:l.pi.instance}}));
+ await pilot.registry.update("lead",l=>({...l,thread}));
+ await pilot.registry.write({...lane("other"),thread:"slack:CPILOT/2.0"});
+ const before=await Promise.all(["worker","lead","other"].map(key=>pilot.registry.read(key)));
+ for(const e of [pause("COTHER","channel"),pause("DPEER","im"),pause("CPILOT","im"),make("UGUEST","CPILOT","channel","iyen work pause worker"),pause("CPILOT","channel","other"),pause("CPILOT","channel","lead")]) {
    assert.equal((await accept(e)).state,"refused");
  }
- assert.equal(ctx.inbox.list().length,0);assert.equal(actions.length,0);
+ assert.equal(pilot.inbox.list().length,0);assert.deepEqual(holds,[]);
+ assert.deepEqual(await Promise.all(["worker","lead","other"].map(key=>pilot.registry.read(key))),before);
  const delegates=pause("CPILOT","channel");assert.equal((await accept(delegates)).state,"sent");await accept(delegates);
- assert.equal(actions.length,1);assert.equal((await registry.read("worker")).status,"paused");assert.equal(sends,0);
+ const paused=await pilot.registry.read("worker");
+ assert.equal(paused.status,"paused");assert.equal(paused.dispatchBlocked,true);assert.equal(paused.runtime.held,true);
+ assert.deepEqual(await Promise.all(["lead","other"].map(key=>pilot.registry.read(key))),before.slice(1));
+ assert.deepEqual(holds,["worker"]);assert.equal(sends,0);
  await accept(make("UGLOBAL","DPEER","im","hello"));assert.equal(sends,1);
  const safe=make("UGUEST","CPILOT","channel","iyen work text-stats two words");
  assert.equal(mayPostSlackWorkResult(source,safe,"slack:COTHER/1.0"),false);assert.equal(mayPostSlackWorkResult(source,safe,"slack:DPEER/1.0"),false);
@@ -81,7 +96,7 @@ if(scenario==="slack-work"){
  for(const verb of ["merge","approve","push","deploy","private-disclose"]) assert.equal((await accept(make("UREVIEW","COTHER","channel","iyen work "+verb))).state,"refused");
  const decisions=await Bun.file(dir+"/pi/slack-work/owner-decisions.json").json();
  assert.equal(Object.keys(decisions).length,8);assert(!JSON.stringify(decisions).includes("do not store this"));
- assert.equal(ctx.inbox.list().length,2);assert.equal(ctx.outbox.list().length,0);assert.equal(sends,1);assert.equal(actions.length,1);assert.equal(posts.length,1);
+ assert.equal(pilot.inbox.list().length,2);assert.equal(pilot.outbox.list().length,0);assert.equal(sends,1);assert.deepEqual(holds,["worker"]);assert.equal(posts.length,1);
 }
 if(scenario==="approvals"){
  const selected=(await h("approval-list")).find(a=>a.key==="worker");await acceptPiIngress(ctx,"slack",event("guest","stranger","guest"));await assert.rejects(h("approval-respond",{id:selected.id,response:{allow:true},operationId:"g",sourceMessageId:"guest"},lead),/authorization unavailable/);assert.equal(answers,0);

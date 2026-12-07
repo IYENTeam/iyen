@@ -149,6 +149,11 @@ test("4: the service attaches a handed-off role bot reply to the work that was h
   expect(mail!.text).toContain(parent);
   expect(mail!.ownerUser).toBeUndefined();
   await expect(acceptPiIngress(ctx, "slack", { ...event, id: "slack:x:2", thread: threadOf(work("elsewhere")) })).rejects.toThrow(/not eligible/);
+
+  ctx.cfg.common.ingress = [{ ...cfg.ingress[0]!, slackWork: { guestWork: [channel] } }];
+  const pilotReply = { ...event, id: `slack:${channel}:1796650500.000101` };
+  expect(await acceptPiIngress(ctx, "slack", pilotReply)).toMatchObject({ accepted: false, state: "refused" });
+  expect(ctx.inbox.list()).toEqual([mail!]);
 });
 
 test("7: a failed or long-stopped lane is recorded as blocked, resumed automatically only once, and a failed recovery reaches the lead", async () => {

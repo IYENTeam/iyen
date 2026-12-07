@@ -128,7 +128,9 @@ Use the Slack app's bot token for pilot replies. A channel delegate can run
 Guests can run `iyen work text-stats <text>` in a configured channel. This uses
 no model or shell and posts only the counts, as the bot in the source thread.
 Restricted free-form messages are not forwarded to the lead. The global owner
-keeps the existing conversation and control paths.
+keeps the existing conversation and control paths. With `slackWork` enabled,
+role-bot replies are also refused, even for existing handoffs. Do not enable
+this pilot on an ingress that must deliver handoff replies to the lead.
 
 Explicit requests for protected operations are recorded in
 `<stateDir>/pi/slack-work/owner-decisions.json`. The file is an operator review
