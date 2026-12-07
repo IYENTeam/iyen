@@ -8,6 +8,7 @@ import { doneSyntaxErrors } from "../signals.ts";
 import { canLaunch } from "../routing.ts";
 import { hostSample } from "./common.ts";
 import { callPi, exitedPi, inspectPiTerminal, machineRun, startPi, stopPi } from "./transport.ts";
+import { workIdFor, workThreads } from "./threads.ts";
 import type { PiCaller, PiContext, PiLaunch, PiTarget } from "./types.ts";
 
 type Intent = { action: string; instance: string; result?: unknown; previousTarget?: PiTarget };
@@ -143,8 +144,42 @@ async function bind(ctx: PiContext, lane: Lane, target: PiTarget, spec: PiLaunch
 }
 const briefText = (lane: Lane, text: string) => `${text}\n\n## Iyen Pi lane contract\nKey: ${lane.key}\nDone = ${lane.done}\nModel: ${lane.model}; effort: ${lane.effort}\nUse scoped Iyen controls for reports, checkpoints and claim-done. Stay within this lane. Report to the lead; do not send messenger messages or spawn unregistered agents. After recovery, reconcile files, checks and uncertain operations before continuing. Never replay an uncertain side effect. Preserve worktrees until verified cleanup.\n`;
 
+export const MATERIAL_QUESTION = "이 작업에 쓸 원본 자료를 알려 주세요. 파일이나 폴더 위치, 촬영일(예: 12/4 촬영분)을 적어 주시면 바로 시작할게요.";
+const MATERIAL_REASK_MS = 4 * 3_600_000;
+const MEDIA = ["video", "file"];
+
+/**
+ * Work on source material (video, files) cannot start without naming it. With no
+ * material, no lane, brief, worktree or terminal is created: the work waits for
+ * the owner and the lead's question is posted in the original thread.
+ */
+async function requireMaterial(ctx: PiContext, args: any, caller: PiCaller) {
+  if (args.media === undefined) return undefined;
+  if (!MEDIA.includes(args.media)) throw new Error(`--media must be one of ${MEDIA.join(", ")}`);
+  const id = workIdFor(args);
+  if (!id) throw new Error("A media lane needs --thread (or --work) so the owner can be asked for material");
+  if (Array.isArray(args.material) && args.material.some((m: unknown) => typeof m === "string" && m.trim())) return undefined;
+  const work = await workThreads(ctx).ask({ verb: "wait", id, title: args.title, wait: "info:material", nextAsk: Date.now() + MATERIAL_REASK_MS, text: MATERIAL_QUESTION },
+    { role: caller.role === "lead" ? "lead" : "admin" });
+  return { refused: true, code: 5, reason: "Target material required; no lane was created and the owner was asked in the thread", work };
+}
+
+async function bindWork(ctx: PiContext, id: string | undefined, key: string, address: string): Promise<unknown> {
+  if (!id) return undefined;
+  try { return await workThreads(ctx).attachLane(id, key, address); }
+  catch (error) { return { unbound: error instanceof Error ? error.message : String(error) }; }
+}
+
+/** The record leaves a lane terminal before it is stopped; the monitor restores it if hc was unreachable here. */
+async function releaseWork(ctx: PiContext, key: string) {
+  try { return await workThreads(ctx).detachLane(key); }
+  catch (error) { console.error(`Iyen threads: record of ${key} not moved before stop: ${error instanceof Error ? error.message : String(error)}`); return undefined; }
+}
+
 async function launch(ctx: PiContext, args: any, intent: Intent) {
-  const { original, text } = await validateNew(ctx, args);
+  const { original, text: briefSource } = await validateNew(ctx, args);
+  const materials = (args.material ?? []).filter((m: unknown): m is string => typeof m === "string" && Boolean(m.trim()));
+  const text = materials.length ? `${briefSource}\n\n## Target material\n${materials.map((m: string) => `- ${m}`).join("\n")}\n` : briefSource;
   const cwd = args.worktree ? (args.on === undefined ? join(original, ".iyen-worktrees", args.key) : posix.join(original, ".iyen-worktrees", args.key)) : original;
   const baseSha = args.worktree ? sha(await gitOk(ctx, args.on, original, ["rev-parse", "HEAD"])) : undefined;
   const brief = join(ctx.cfg.common.stateDir, "briefs", `${args.key}.md`);
@@ -170,14 +205,15 @@ async function launch(ctx: PiContext, args: any, intent: Intent) {
   lane = await ctx.registry.update(lane.key, current => ({ ...current, pi: target, hcTerminal: target.address,
     runtime: { ...current.runtime!, threadId: target.sessionId } }));
   lane = await bind(ctx, lane, target, spec);
+  const work = await bindWork(ctx, workIdFor(args), lane.key, target.address);
   lane = await ctx.registry.update(lane.key, current => ({ ...current, dispatchBlocked: false, holdReason: undefined }));
   try {
     const receipt = await ctx.input(lane.key, prompt, `launch:${args.operationId}`);
     required(receipt?.turnId, "Native input receipt");
-    return { lane: await ctx.registry.read(lane.key), startup: `STARTUP_OK ${lane.key} ${target.sessionId}`, turnId: receipt.turnId };
+    return { lane: await ctx.registry.read(lane.key), startup: `STARTUP_OK ${lane.key} ${target.sessionId}`, turnId: receipt.turnId, ...(work ? { work } : {}) };
   } catch {
     await ctx.registry.update(lane.key, current => ({ ...current, dispatchBlocked: true, holdReason: "recovery" }));
-    return { lane: await ctx.registry.read(lane.key), startup: `STARTUP_UNCONFIRMED ${lane.key}: initial input outcome unknown` };
+    return { lane: await ctx.registry.read(lane.key), startup: `STARTUP_UNCONFIRMED ${lane.key}: initial input outcome unknown`, ...(work ? { work } : {}) };
   }
 }
 
@@ -240,6 +276,7 @@ async function recover(ctx: PiContext, action: string, args: any, intent: Intent
   intent.previousTarget = old;
   ctx.operations.mark(args.operationId, { metadata: intent });
   lane = await ctx.registry.update(lane.key, current => ({ ...current, dispatchBlocked: true, holdReason: current.holdReason ?? "recovery" }));
+  const work = await releaseWork(ctx, lane.key);
   // A transport failure never establishes absence. Only a confirmed stop permits a replacement.
   if (action !== "reopen" && lane.runtime?.state !== "stopped") {
     await stopPi(old);
@@ -258,6 +295,7 @@ async function recover(ctx: PiContext, action: string, args: any, intent: Intent
   lane = await ctx.registry.update(lane.key, current => ({ ...current, pi: target, hcTerminal: target.address,
     runtime: { ...current.runtime!, threadId: target.sessionId } }));
   lane = await bind(ctx, lane, target, spec);
+  await bindWork(ctx, work?.id, lane.key, target.address);
   if (protectedHold) await callPi(target, "hold");
   lane = await ctx.registry.update(lane.key, current => action === "reopen"
     ? withStatus(current, "working", "Reopened", now(), { cycle: (current.cycle ?? 1) + 1, closedAt: undefined, claim: undefined,
@@ -293,6 +331,7 @@ async function retire(ctx: PiContext, args: any) {
     if (statusOf(lane) === "closed") throw new Error("Lane already closed");
     lane = await ctx.registry.update(lane.key, current => ({ ...current, dispatchBlocked: true, holdReason: "recovery",
       retirement: { operationId: id, evidence, payloadHash, scopeHash: digest(target), requestedAt: now(), phase: "stop-attempted", runtimeStop: "unknown" } }));
+    await releaseWork(ctx, lane.key);
     await stopPi(target);
   }
   await ctx.registry.update(lane.key, current => withStatus(current, "closed", `Retired: ${evidence}`, now(), {
@@ -306,6 +345,10 @@ export async function handleLanes(ctx: PiContext, action: string, args: any, cal
   const key = required(args.key, "Lane key");
   await authorize(ctx, caller, action, key);
   if (args.newSession && caller.role !== "admin") throw new Error("New-session recovery requires operator");
+  if (action === "launch") {
+    const refused = await requireMaterial(ctx, args, caller);
+    if (refused) return refused;
+  }
   if (action === "launch" || action === "adopt" || action === "recover" || action === "reopen")
     return operation(ctx, action, args, intent => action === "launch" ? launch(ctx, args, intent) : action === "adopt" ? adopt(ctx, args) : recover(ctx, action, args, intent));
   if (action === "retire") return retire(ctx, args);

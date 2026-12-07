@@ -84,6 +84,19 @@ test("Slack spools before the envelope ACK, reacts only to addressed messages, a
   expect(spool.list()).toEqual([]);
 }));
 
+test("4: a role bot reply in a handed-off ticket thread is admitted as a bot handoff, and Iyen's own posts and other bot chatter are not", () => {
+  const ticket = (channel: string, root: string) => channel === "C0TICKET" && root === "1796650000.000100";
+  const reply = { type: "message", channel: "C0TICKET", ts: "1796650500.000100", thread_ts: "1796650000.000100", text: "설계 올렸어요", bot_id: "BPO", user: "UPOBOT" };
+  const found = toSlackCandidate(reply, "UIYEN", () => false, ticket, "BIYEN");
+  expect(found).toMatchObject({ user: "UPOBOT", thread: "slack:C0TICKET/1796650000.000100", metadata: { kind: "handoff" } });
+  expect(admit(found!, { owners: ["UOWNER"], allowGuests: false, ambientChannels: [] })?.authority).toBe("bot");
+  expect(toSlackCandidate({ ...reply, subtype: "bot_message", user: undefined }, "UIYEN", () => false, ticket, "BIYEN")?.user).toBe("bot:BPO");
+  expect(toSlackCandidate({ ...reply, bot_id: "BIYEN", user: undefined }, "UIYEN", () => true, ticket, "BIYEN")).toBeNull();
+  expect(toSlackCandidate({ ...reply, user: "UIYEN" }, "UIYEN", () => true, ticket, "BIYEN")).toBeNull();
+  expect(toSlackCandidate({ ...reply, thread_ts: "1796650000.999999" }, "UIYEN", () => false, ticket, "BIYEN")).toBeNull();
+  expect(toSlackCandidate({ ...reply, thread_ts: undefined }, "UIYEN", () => false, () => true, "BIYEN")).toBeNull();
+});
+
 test("Telegram private chats, mentions, replies to the bot and group conversation are told apart", () => {
   const bot = { id: 42, username: "IyenTestBot" };
   const update = (message: Record<string, unknown>) => ({ update_id: 1, message: { message_id: 9, from: { id: 7, is_bot: false }, chat: { id: -100, type: "supergroup" }, text: "hi", ...message } });

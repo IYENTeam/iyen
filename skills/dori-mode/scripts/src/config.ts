@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 export type ArgvTemplate = readonly string[];
-export type Hooks = { readonly threadReply?: ArgvTemplate; readonly threadDone?: ArgvTemplate; readonly transcribe?: ArgvTemplate };
+export type Hooks = { readonly threadReply?: ArgvTemplate; readonly transcribe?: ArgvTemplate };
 export type GuardThresholds = { readonly loadAlert: number; readonly loadOk: number; readonly memFreeMinPct: number; readonly diskFreeMinGb: number; readonly panesMax: number };
 export type RoleConfig = { model: string | null; effort: string | null };
 export type RuntimeConfig = {
@@ -19,8 +19,7 @@ export type IngressConfig = { id: string; command: string[]; owners: string[]; a
 export type DoriConfig = {
   schemaVersion: 2; stateDir: string; personaDir?: string; leadWorkspace?: string; laneWorkspace: string; workspaces: readonly string[];
   ignorePanes: readonly string[]; leadPane: string; defaultCwd: string; runtime: RuntimeConfig;
-  autoPostReports: boolean;
-  nudgeAfterMin: number; postAfterMin: number; closeAfterMin: number; workThresholdSec: number; heavySlots: number; heavyMaxLoad: number;
+  nudgeAfterMin: number; closeAfterMin: number; workThresholdSec: number; heavySlots: number; heavyMaxLoad: number;
   guard: GuardThresholds; hooks: Hooks; ingress: IngressConfig[];
 };
 export const defaultConfig = (home = homedir()): DoriConfig => ({
@@ -28,7 +27,7 @@ export const defaultConfig = (home = homedir()): DoriConfig => ({
   runtime: { kind: "codex", binary: "codex", requiredVersion: "0.163.0", startupTimeoutMs: 30000, rpcTimeoutMs: 15000,
     heartbeatIntervalMs: 5000, heartbeatTimeoutMs: 20000, sandbox: "workspace-write", approvalPolicy: "on-request",
     roles: { lead: { model: null, effort: null }, lane: { model: null, effort: null } } },
-  autoPostReports: false, nudgeAfterMin: 15, postAfterMin: 20, closeAfterMin: 5, workThresholdSec: 120, heavySlots: 1, heavyMaxLoad: 80,
+  nudgeAfterMin: 15, closeAfterMin: 5, workThresholdSec: 120, heavySlots: 1, heavyMaxLoad: 80,
   guard: { loadAlert: 150, loadOk: 80, memFreeMinPct: 20, diskFreeMinGb: 50, panesMax: 20 }, hooks: {}, ingress: [],
 });
 export const configPath = (home = homedir()): string => {
@@ -66,9 +65,8 @@ export const parseConfig = (raw: Record<string, any>, home = homedir()): DoriCon
     if (role.model !== null && (typeof role.model !== "string" || !role.model || (cfg.runtime.kind === "codex" && role.model.includes("/")))) throw new Error("Use a Codex model ID, not a provider/model route");
     if (role.effort !== null && !(cfg.runtime.kind !== "codex" ? ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"] : ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).includes(role.effort)) throw new Error("Invalid reasoning effort");
   }
-  for (const n of [cfg.nudgeAfterMin, cfg.postAfterMin, cfg.closeAfterMin, cfg.heavySlots, cfg.heavyMaxLoad]) if (!Number.isFinite(n) || n <= 0) throw new Error("Intervals and limits must be positive");
+  for (const n of [cfg.nudgeAfterMin, cfg.closeAfterMin, cfg.heavySlots, cfg.heavyMaxLoad]) if (!Number.isFinite(n) || n <= 0) throw new Error("Intervals and limits must be positive");
   if (!Number.isFinite(cfg.workThresholdSec) || cfg.workThresholdSec <= 0) throw new TypeError("workThresholdSec must be a positive number");
-  if (typeof cfg.autoPostReports !== "boolean") throw new Error("autoPostReports must be boolean");
   if (!Number.isInteger(cfg.heavySlots)) throw new Error("heavySlots must be an integer");
   if (Object.values(cfg.guard).some(n => !Number.isFinite(n) || n < 0)) throw new Error("Invalid guard threshold");
   if (cfg.ingress.some(i => i.allowGuestConversations !== undefined && typeof i.allowGuestConversations !== "boolean")) throw new Error("allowGuestConversations must be boolean");

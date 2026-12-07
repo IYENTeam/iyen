@@ -47,7 +47,7 @@ test("every public service command forwards its legacy action and payload, inclu
       ...["recover", "reopen"].map(c => [[c, "lane", "--new-session", "--handoff-file", text, ...common], c, { key: "lane", newSession: true, handoff: "fixture text", operationId: "op" }] as [string[], string, any]),
       [["retire", "lane", ...common, "--evidence", "E", "--expected-instance", "I", "--expected-generation", "3", "--expected-terminal-id", "absent"], "retire", { key: "lane", operationId: "op", expectedGeneration: 3, expectedInstance: "I", expectedTerminalId: "absent" }],
       [["status", "lane"], "status", { key: "lane" }], [["can-launch"], "can-launch", {}], [["health"], "health", {}], [["sync", "--write"], "sync", { write: true }],
-      ...["watch", "freshness", "dead-panes", "guard"].map(c => [[c], c, undefined] as [string[], string, any]),
+      ...["watch", "dead-panes", "guard"].map(c => [[c], c, undefined] as [string[], string, any]),
       [["approval", "list"], "approval-list", undefined], [["approval", "respond", "approval-id", "--response-file", response, ...common, "--source-message-id", "owner"], "approval-respond", { id: "approval-id", response: { answer: "yes" }, operationId: "op", sourceMessageId: "owner" }],
       [["mail", "list"], "mail-list", undefined], [["mail", "resolve", "mail-id", "--box", "inbox", "--state", "sent", "--evidence", "E"], "mail-resolve", { id: "mail-id", box: "inbox", state: "sent", evidence: "E" }],
       [["work", "start", "--title", "T", "--tag", "a", "--tag", "b", ...common], "work-start", { title: "T", tags: ["a", "b"], operationId: "op" }], [["work", "stop", "work-id"], "work-stop", { id: "work-id" }], [["work", "similar", "--title", "T"], "work-similar", { title: "T", tags: [] }],

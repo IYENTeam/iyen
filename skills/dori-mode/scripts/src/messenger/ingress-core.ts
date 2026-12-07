@@ -3,15 +3,18 @@ import { dirname } from "node:path";
 import { atomicJson } from "../journal.ts";
 
 export type Platform = "slack" | "telegram" | "discord";
-/** dm, mention and reply are addressed to Iyen; ambient is channel conversation it only overhears. */
-export type MessageKind = "dm" | "mention" | "reply" | "ambient";
+/**
+ * dm, mention and reply are addressed to Iyen; ambient is channel conversation it only overhears;
+ * handoff is a role bot's reply in a ticket thread the lead handed work to.
+ */
+export type MessageKind = "dm" | "mention" | "reply" | "ambient" | "handoff";
 
 export type IngressEvent = {
   readonly id: string;
   readonly thread: string;
   readonly user: string;
   readonly text: string;
-  readonly authority?: "guest";
+  readonly authority?: "guest" | "bot";
   readonly metadata: { readonly platform: Platform; readonly channel: string; readonly messageId: string; readonly kind: MessageKind };
 };
 export type Candidate = Omit<IngressEvent, "authority">;
@@ -48,6 +51,7 @@ export type IngressPolicy = { readonly owners: readonly string[]; readonly allow
  */
 export const admit = (event: Candidate, policy: IngressPolicy): IngressEvent | null => {
   if (event.metadata.kind === "ambient" && !policy.ambientChannels.includes(event.metadata.channel)) return null;
+  if (event.metadata.kind === "handoff") return { ...event, authority: "bot" };
   if (policy.owners.includes(event.user)) return event;
   return policy.allowGuests ? { ...event, authority: "guest" } : null;
 };
@@ -99,7 +103,7 @@ export const ingressPipe = (deps: IngressPipeDeps) => ({
       if (typeof id !== "string") continue;
       const event = deps.spool.get(id);
       deps.spool.remove(id);
-      if (event && event.metadata.kind !== "ambient")
+      if (event && event.metadata.kind !== "ambient" && event.metadata.kind !== "handoff")
         await deps.react(event).catch(error => deps.log(`INGRESS_REACTION_FAILED ${id} ${error instanceof Error ? error.message : String(error)}`));
     }
   },

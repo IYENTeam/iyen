@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { existsSync } from "node:fs";
 import { Registry, statusOf, type Lane } from "../registry.ts";
-import { DeliveryDeferred, Mailbox, postHook } from "../mailbox.ts";
+import { DeliveryDeferred, Mailbox } from "../mailbox.ts";
 import { realClock, run } from "../run.ts";
 import type { FlowDeps } from "../done-flow.ts";
 import type { RuntimeSnapshot } from "../runtime/types.ts";
@@ -103,6 +103,8 @@ export function createPiContext(cfg: PiConfig): PiContext {
           const { lane: current, target, epoch } = await bound(key, "stop");
           if (current.role === "lead") throw new Error("Use the Pi lead lifecycle for the lead");
           if (current.runtime?.state === "stopped") return;
+          // Closing a lane is not completing its work: the record moves to a holder first.
+          await (await import("./threads.ts")).workThreads(ctxRef!).detachLane(key).catch(error => console.error(`Iyen threads: record of ${key} not moved before stop: ${error instanceof Error ? error.message : String(error)}`));
           await stopPi(target);
           await registry.update(key, l => {
             if (l.runtime?.hostInstanceId !== epoch) throw new Error("Pi host changed during stop");
@@ -119,12 +121,12 @@ export function createPiContext(cfg: PiConfig): PiContext {
         const result = await remote([machine.node,"-e",checkFile,JSON.stringify(sig),cwd ?? lane.cwd!]);
         return { ok: result.code === 0, detail: result.code === 0 ? "verified on " + on : "file evidence unavailable or did not match on " + on };
       } } : undefined,
-      post: (id,hook,values) => postHook(outbox, run, id, hook, values),
       queueInput: async (key,text,id) => {
         const { epoch, generation, target } = await bound(key);
         inbox.put({ metadata: { piTarget: target, piGeneration: generation }, id, target: key, text, state: "queued", attachmentInstance: epoch, at: new Date().toISOString() });
       },
     };
   };
-  return { cfg, registry, inbox, outbox, operations, run, input, flow };
+  const ctxRef: PiContext = { cfg, registry, inbox, outbox, operations, run, input, flow };
+  return ctxRef;
 }

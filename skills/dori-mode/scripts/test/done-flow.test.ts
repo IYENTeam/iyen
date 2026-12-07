@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
+import type { DoriConfig } from "../src/config.ts";
 import { claimDone, closeLane, objectDone, watchTick } from "../src/done-flow.ts";
 import { type Lane, statusOf } from "../src/registry.ts";
 import { depsFor, fakeClock, newWorld, withState, type World, WT } from "./fakes.ts";
@@ -10,7 +11,7 @@ const lane: Lane = { key: "demo-lane", title: "demo", thread: "chat:team/123", p
 
 let state: ReturnType<typeof withState>;
 let world: World;
-const at = (ms: number) => depsFor(world, fakeClock(ms), state.dir, { hooks: { threadDone: ["notify", "{thread}", "{text}"] } });
+const at = (ms: number) => depsFor(world, fakeClock(ms), state.dir, { hooks: { threadReply: ["notify", "{thread}", "{text}"], threadDone: ["notify", "{thread}", "{text}"] } as DoriConfig["hooks"] });
 const closedVia = () => world.calls.filter((c) => c[0] === "herdr" && (c[1] === "pane" || c[1] === "tab") && c[2] === "close");
 
 beforeEach(async () => {
@@ -30,14 +31,14 @@ test("an objection inside the window keeps the lane open and the lane hears why"
   expect((world.runtimeCalls ?? []).some((t) => t.startsWith("Not done: changelog entry missing"))).toBe(true);
 });
 
-test("five quiet minutes after a claim the lane is closed, its thread marked done and its worktree removed", async () => {
+test("five quiet minutes after a claim the lane is closed and its worktree removed, with nothing posted to the owner thread", async () => {
   await claimDone(at(T0), lane, "merged acme/app#1 abc123");
   expect(await watchTick(at(T0 + 4 * MIN))).toEqual(["LANE_DONE_CLAIMED demo-lane merged acme/app#1 abc123"]);
   expect(closedVia()).toHaveLength(0);
   const lines = await watchTick(at(T0 + 5 * MIN + 1));
   expect(lines.at(-1)).toStartWith("CLOSED demo-lane");
   expect(closedVia()).toEqual([["herdr", "pane", "close", "w:p1"]]);
-  expect(world.calls).toContainEqual(["notify", "chat:team/123", "Done: merged acme/app#1 abc123"]);
+  expect(world.calls.filter((c) => c[0] === "notify")).toEqual([]);
   expect(world.calls).toContainEqual(["git", "-C", "/repo", "worktree", "remove", WT]);
   const after = await at(T0).registry.read("demo-lane");
   expect(after && statusOf(after)).toBe("closed");

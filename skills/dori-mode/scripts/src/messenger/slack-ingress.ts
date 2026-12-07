@@ -1,11 +1,19 @@
 import { candidate, type Candidate, ingressPipe, type IngressPipeDeps } from "./ingress-core.ts";
 
-export const toSlackCandidate = (event: any, selfUserId: string, knownThread: (channel: string, rootTs: string) => boolean): Candidate | null => {
+export type HandoffThread = (channel: string, rootTs: string) => boolean;
+
+/** Iyen's own posts (by user or bot id) never come back in; other bots only from handed-off ticket threads. */
+export const toSlackCandidate = (event: any, selfUserId: string, knownThread: (channel: string, rootTs: string) => boolean, handoffThread: HandoffThread = () => false, selfBotId?: string): Candidate | null => {
   if (!event || typeof event !== "object" || !["message", "app_mention"].includes(event.type)) return null;
-  if (event.subtype !== undefined && event.subtype !== "file_share") return null;
-  if (event.bot_id || typeof event.user !== "string" || event.user === selfUserId) return null;
   if (typeof event.channel !== "string" || typeof event.ts !== "string" || typeof event.text !== "string") return null;
   const root = typeof event.thread_ts === "string" ? event.thread_ts : event.ts;
+  if (event.user === selfUserId || selfBotId && event.bot_id === selfBotId) return null;
+  if (event.bot_id) {
+    if (event.subtype !== undefined && event.subtype !== "bot_message" || root === event.ts || !handoffThread(event.channel, root)) return null;
+    return candidate("slack", event.channel, event.ts, root, typeof event.user === "string" ? event.user : `bot:${event.bot_id}`, event.text, "handoff");
+  }
+  if (event.subtype !== undefined && event.subtype !== "file_share") return null;
+  if (typeof event.user !== "string") return null;
   const kind = event.type === "message" && event.channel_type === "im" ? "dm"
     : event.type === "app_mention" || event.text.includes(`<@${selfUserId}>`) ? "mention"
     : root !== event.ts && knownThread(event.channel, root) ? "reply"
@@ -21,6 +29,8 @@ export type SlackIngressDeps = IngressPipeDeps & {
   open: OpenIngressSocket;
   selfUserId: string;
   knownThread: (channel: string, rootTs: string) => boolean;
+  handoffThread?: HandoffThread;
+  selfBotId?: string;
   /** The service's `{"ack": id}` lines; the adapter stops when they end. */
   acks: AsyncIterable<string>;
   sleep: (ms: number) => Promise<void>;
@@ -37,8 +47,8 @@ export const runSlackIngress = async (deps: SlackIngressDeps): Promise<void> => 
     let message: any;
     try { message = JSON.parse(raw); } catch { deps.log("SLACK_INGRESS_BAD_FRAME"); return; }
     if (message.type === "disconnect") { ws.close(); return; }
-    const found = message.type === "events_api" ? toSlackCandidate(message.payload?.event, deps.selfUserId, deps.knownThread) : null;
-    if (found && !deps.policy.owners.includes(found.user) && !deps.policy.allowGuests) deps.log(`SLACK_INGRESS_SKIP_NON_OWNER ${found.id}`);
+    const found = message.type === "events_api" ? toSlackCandidate(message.payload?.event, deps.selfUserId, deps.knownThread, deps.handoffThread, deps.selfBotId) : null;
+    if (found && found.metadata.kind !== "handoff" && !deps.policy.owners.includes(found.user) && !deps.policy.allowGuests) deps.log(`SLACK_INGRESS_SKIP_NON_OWNER ${found.id}`);
     pipe.offer(found);
     if (typeof message.envelope_id === "string") ws.send(JSON.stringify({ envelope_id: message.envelope_id }));
   };
