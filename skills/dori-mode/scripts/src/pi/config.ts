@@ -1,11 +1,33 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, realpathSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { expandHome, parseConfig } from "../config.ts";
 import { run } from "../run.ts";
 import type { PiConfig, PiMachine } from "./types.ts";
 
 export const piConfigPath = () => process.env.IYEN_PI_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "iyen", "pi.json");
+
+export const SECRET_NAMES = ["DORI_SLACK_TOKEN", "DORI_SLACK_APP_TOKEN", "DORI_TELEGRAM_TOKEN", "DORI_DISCORD_TOKEN"] as const;
+export const secretsPath = () => join(dirname(piConfigPath()), "secrets.env");
+
+/** Messenger tokens live in one private file next to the config; variables already set in the environment win. */
+export function loadPiSecrets(path = secretsPath(), env: Record<string, string | undefined> = process.env): void {
+  if (!existsSync(path)) return;
+  if (statSync(path).mode & 0o077) throw new Error(`${path} must be readable only by its owner (chmod 600)`);
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    const m = /^\s*([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
+    if (m && env[m[1]!] === undefined) env[m[1]!] = m[2]!.trim();
+  }
+}
+
+export function writePiSecret(name: string, value: string, path = secretsPath()): void {
+  if (!(SECRET_NAMES as readonly string[]).includes(name)) throw new Error(`Unknown secret ${name}; expected one of ${SECRET_NAMES.join(", ")}`);
+  if (!value || /[\r\n]/.test(value)) throw new Error("A secret must be one nonempty line");
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(line => line && !line.startsWith(`${name}=`)) : [];
+  writeFileSync(path, [...lines, `${name}=${value}`].join("\n") + "\n", { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
 
 function canonicalParent(path: string): string {
   const dir = dirname(path);

@@ -19,6 +19,7 @@ const defaults: PiCliDeps = {
   local: async (command, cfg, key, rest, opt, values) => {
     if (command === "open") return (await import("./open.ts")).openNativeLead(cfg);
     if (command === "prepare") return (await import("./native.ts")).prepareNativePi(cfg, { cwd: opt("cwd") ?? process.cwd(), on: opt("on"), model: opt("model") ?? "", effort: opt("effort") ?? "" });
+    if (command === "setup") return (await import("./setup.ts")).runSetup(key, values);
     if (command === "paths") return { config_path: (await import("./config.ts")).piConfigPath(), state_dir: cfg.common.stateDir, persona_dir: cfg.common.personaDir, local: cfg.local, machines: cfg.machines };
     if (command === "watchdog") {
       if (key === "install") return (await import("./config.ts")).handlePiWatchdog(cfg, key, Boolean(values.apply));
@@ -28,6 +29,7 @@ const defaults: PiCliDeps = {
       const handoff = opt("handoff-file");
       return (await import("./maintenance.ts")).piMigrate(cfg, Boolean(values.apply), handoff ? await Bun.file(handoff).json() : undefined);
     }
+    (await import("./config.ts")).loadPiSecrets();
     return (await import("../utilities.ts")).utilities(command, key, rest, cfg.common, opt);
   },
   output: (value, json) => console.log(!json && typeof value === "string" ? value : JSON.stringify(value, null, 2)),
@@ -71,8 +73,10 @@ export const piHelp = `iyen — native Pi messenger lead and lanes
   lesson add|list [KEY | --repository DIR] [--text-file FILE --evidence TEXT --event-id ID]
   heavy LABEL -- COMMAND ...
   send slack|telegram|discord --to TARGET --text TEXT [--thread ID] [--edit ID]
-  send slack --ref slack:CHANNEL/THREAD_TS --text TEXT
-  ingress slack                Socket Mode ingress adapter (run by iyen serve from config ingress)
+  send --ref PLATFORM:CHANNEL/ROOT --text TEXT   Reply in a messenger thread (the threadReply hook)
+  ingress slack|telegram|discord [--source ID]   Messenger ingress adapter (run by iyen serve from config ingress)
+  setup secret --name NAME     Store a messenger token read from stdin in secrets.env
+  setup slack|telegram|discord --owner ID [--ambient ID ...] [--guests] [--greeting TEXT]
   presence slack|discord | transcribe FILE | inbound slack [--loop MIN]
 
 Pi activation/handoff uses the exact native Pi session and terminal.
@@ -125,8 +129,10 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
   const rest = command ? argv.slice(1) : argv;
   const scopedInvocation = isPiScoped(env);
   const flags = parseArgs({ args: rest, allowPositionals: true, strict: true, options: Object.fromEntries([
-    ...["instance", "generation", "from-instance", "from-generation", "from-session-id", "address", "session-id", "on", "title", "brief", "done", "thread", "model", "effort", "repository", "request-id", "request", "source", "next-action", "notes", "outcome", "stage", "cwd", "pane", "evidence", "note", "loop", "to", "ref", "text", "edit", "text-file", "operation-id", "event-id", "kind", "thread-id", "from-thread-id", "session-file", "terminal-id", "response-file", "source-message-id", "state-dir", "handoff-file", "key", "box", "state", "expected-instance", "expected-generation", "expected-terminal-id"].map(k => [k, { type: "string" }]),
-    ...["stop", "write", "worktree", "transfer-confirmed", "dry-run", "apply", "help", "new-session", "no-mail", "json"].map(k => [k, { type: "boolean" }]),
+    ...["instance", "generation", "from-instance", "from-generation", "from-session-id", "address", "session-id", "on", "title", "brief", "done", "thread", "model", "effort", "repository", "request-id", "request", "source", "next-action", "notes", "outcome", "stage", "cwd", "pane", "evidence", "note", "loop", "to", "ref", "text", "edit", "greeting", "name", "text-file", "operation-id", "event-id", "kind", "thread-id", "from-thread-id", "session-file", "terminal-id", "response-file", "source-message-id", "state-dir", "handoff-file", "key", "box", "state", "expected-instance", "expected-generation", "expected-terminal-id"].map(k => [k, { type: "string" }]),
+    ...["stop", "write", "worktree", "transfer-confirmed", "dry-run", "apply", "help", "new-session", "no-mail", "json", "guests"].map(k => [k, { type: "boolean" }]),
+    ["owner", { type: "string", multiple: true }],
+    ["ambient", { type: "string", multiple: true }],
     ["h", { type: "boolean" }],
     ["mail-id", { type: "string", multiple: true }],
     ["reason", { type: "string", multiple: true }],
@@ -153,7 +159,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
     output(await deps.local("watchdog", config, mode, rest, opt, values));
     return 0;
   }
-  if (["prepare", "paths", "migrate"].includes(command)) { output(await deps.local(command, config, key, rest, opt, values)); return 0; }
+  if (["prepare", "paths", "migrate", "setup"].includes(command)) { output(await deps.local(command, config, key, rest, opt, values)); return 0; }
   if (!scopedInvocation && ["heavy", "send", "presence", "transcribe", "inbound", "ingress"].includes(command)) { await deps.local(command, config, key, rest, opt, values); return Number(process.exitCode ?? 0); }
   const text = opt("text-file") ? await deps.readText(need("text-file")) : opt("text");
   const operationId = opt("operation-id") ?? crypto.randomUUID();

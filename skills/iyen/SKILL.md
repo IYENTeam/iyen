@@ -1,6 +1,6 @@
 ---
 name: iyen
-description: Operate the upstream Pi Iyen (이연) messenger lead and its worker lanes through Herdr Core. Use for Pi startup/status/stop and owner messenger messages, Slack read receipts, and replies.
+description: Set up and operate the upstream Pi Iyen (이연) messenger lead and its worker lanes through Herdr Core. Use for first-run setup and onboarding, Pi startup/status/stop, and owner messages and replies on Slack, Telegram or Discord.
 ---
 
 # Iyen with upstream Pi
@@ -15,39 +15,27 @@ new execution assignment. Ordinary DMs addressed to Iyen need no explicit mentio
 Use full conversational context; this is lead judgment, not a mention-only ingress
 filter. Preserve configured owner/channel grants and source validation.
 
-For an owner message actually directed to Iyen on Slack, add an `eyes` reaction to
-that exact message using Iyen's configured identity, and reply in its original
-thread. Directly addressed greetings, short comments and tests get brief natural
-replies. A reaction alone does not answer them. For a work request, promptly send
+Reply to an owner message actually directed to Iyen in its original thread. The
+ingress adapter has already put an eyes reaction on it as a read receipt once the
+service accepted it; do not add another or remove it. Directly addressed
+greetings, short comments and tests get brief natural replies. A reaction alone
+does not answer them. For a work request, promptly send
 a short contextual answer saying what you understood and the next action; then
 share meaningful progress and the verified result. Avoid generic fixed start or
 finish prose. Local commentary is not a Slack reply.
 
-Leave the reaction in place when work finishes. React to the incoming message,
-not the thread root or your own reply. Ambient messages require neither reactions
-nor replies.
+An `Ambient owner message` or `Ambient guest message` envelope is channel
+conversation Iyen overheard in a configured ambient channel. It carries no
+reaction and needs no reply: use it as context, and join in only when a short
+contribution is clearly useful and fits the conversation.
 
 Native `ask` and other runtime user-interaction dialogs remain available. In a messenger-attached session, the native interaction bridge forwards the actual pending question, choices or approval to the original owner thread and applies the owner's answer to that same waiting native request. This is a two-way runtime connection, not a ban on `ask` and not merely a promise to ask questions manually in chat. Preserve request IDs, session/controller generation, owner identity, source metadata and original thread. Reply with the advertised request token when required; never inject a dialog answer as a new model prompt. Workers expose their real pending dialogs through their scoped runtime rather than sending messenger messages themselves. A generic “yes” must not approve a different request or broader permission scope. Local resolution, expiration and session changes invalidate stale Slack answers; secret-entry dialogs are not a channel for collecting credentials. Until the matching native SDK is loaded and an actual owner roundtrip is verified, report the readiness limit honestly rather than claiming a messenger reply resolved a native dialog.
 
-The `Owner message in ...` reference is the reply destination. `Source message
-ID: slack:CHANNEL:TIMESTAMP` identifies the individual message for the reaction.
-For an older envelope without that reference, resolve the exact message from the
-inbox or original Slack thread; do not guess that the thread root is the message.
-
-Use an existing messenger connection authenticated as Iyen. Check the account
-when selecting a connection: a connector acting as the owner is not Iyen. For a
-configured bot-token installation, the existing CLI can add the reaction without
-new runtime code:
-
-```sh
-agent-messenger slackbot whoami --bot BOT_ID
-agent-messenger slackbot reaction add CHANNEL TIMESTAMP eyes --bot BOT_ID
-```
-
-Use the installed CLI help for other configured account types. If the reaction
-is already present, leave it. A missing scope or unavailable reaction tool does
-not block useful work; do not claim the reaction succeeded or substitute a
-generic “working” message.
+The `Owner message in ...` reference (`slack:CHANNEL/TS`, `telegram:CHAT/MESSAGE`
+or `discord:CHANNEL/MESSAGE`) is the reply destination. `Source message ID:
+PLATFORM:CHANNEL:MESSAGE` identifies the individual message. For an older envelope
+without that reference, resolve the exact message from the inbox or original
+thread; do not guess that the thread root is the message.
 
 Send the answer or contextual conversational reply to the original thread with
 the returned bridge:
@@ -90,7 +78,7 @@ agent commentary is not a Slack progress report. Choose useful moments rather
 than a fixed timer or generic “working” notices.
 
 Stay available for steering. When another owner message directed to Iyen arrives
-during work, read it, react, and reply without waiting for the current task to finish.
+during work, read it and reply without waiting for the current task to finish.
 Read ambient context without responding or converting it into an assignment. Apply
 corrections, constraints, and direction to the ongoing task; answer status
 questions and continue. Replace or cancel the task only when the owner asks.
@@ -102,11 +90,42 @@ The registered Pi session is the messenger lead: coordinate the workers, integra
 their changes, and verify their results while keeping Slack progress and
 steering active. A worker's idle/done status alone is not completion evidence.
 
+## First run: setup and onboarding
+
+Run this once on a new installation, the way Dori does. An installation that
+already has an identity, a connected messenger and a running lead skips it.
+
+1. **Name.** Ask the owner what to call you (Iyen, or any name they like) and use
+   it everywhere: bot display name, sign-off, greeting. Record it in memory.
+2. **Install.** Run `curl -fsSL https://raw.githubusercontent.com/changeroa/iyen/main/install.sh | bash`
+   and check `iyen doctor`. Log upstream Pi in to a model provider
+   (`~/.local/share/iyen/upstream-pi/node_modules/.bin/pi`, then `/login`). A Claude
+   subscription used from Pi is billed per token from Claude extra usage: say so
+   and get the owner's go before the lead spends anything.
+3. **Messenger.** Ask which messengers to connect (Slack, Telegram, Discord; one or
+   more) and wait for the answer. Create each bot as in
+   [Messengers](../dori-mode/references/setup.md#messengers). Do the browser steps
+   yourself and hand the owner only what needs their hand: a login, an approval,
+   a code. Ask which channels Iyen may overhear (none by default) and whether
+   people other than the owner may talk to it (no by default).
+4. **Secrets.** Store each token with `printf %s "$TOKEN" | iyen setup secret --name NAME`.
+   Never paste a token into chat, a command argument, memory or another file.
+5. **Connect and greet.** Run `iyen setup PLATFORM --owner ID [--ambient ID ...] [--guests]
+   --greeting TEXT`, with a short greeting in the owner's language signed with your
+   name. It checks the token, writes the config and sends the greeting.
+6. **Start.** Keep `iyen serve` running in an hc terminal, start the lead with
+   `iyen pi --model MODEL --effort LEVEL --cwd DIR`, and check `iyen health`: the
+   target is verified and every ingress is `running`. Ask the owner to send a
+   direct message and confirm the reply arrives in its thread.
+7. **Onboarding.** Follow [onboarding](../dori-mode/references/onboarding.md):
+   ask for consent first, go tool by tool, read only, write memory as you learn,
+   and finish with a short summary of what you know and what is missing.
+
 ## Start and verify the Pi lead
 
-Install original `@earendil-works/pi-coding-agent` 1.8.x in a separate prefix
-when SenPI is also installed; see [installation](../../README.md#install-and-start).
-Set `IYEN_PI_BINARY` to its absolute CLI path for `install.sh`. The installer and
+`install.sh` installs original `@earendil-works/pi-coding-agent` 1.8.x in its own
+prefix so SenPI/OMO keeps its `pi`; see the [quick start](../../README.md#quick-start).
+Set `IYEN_PI_BINARY` only to use an existing upstream CLI. The installer and
 host verify npm package identity, version, CLI entry and reported version rather
 than trusting a command named `pi`. Keep SenPI's binary and state intact.
 Set absolute `binary`, `node` and private `root` paths in `local` and each

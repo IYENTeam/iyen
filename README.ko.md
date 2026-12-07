@@ -44,66 +44,70 @@ iyen doctor   # "ok": true 가 나오면 정상
 붙여넣습니다. Claude 구독을 Pi 같은 서드파티 하니스에서 쓰면 플랜 한도가 아니라
 Claude extra usage에서 토큰당 과금된다고 Pi가 안내합니다.
 
-### 4. Slack 앱 만들기
+### 4. 메신저 봇 만들기
 
-1. <https://api.slack.com/apps> → **Create New App** → **Paste a manifest** →
-   워크스페이스를 고르고
-   [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)
-   내용을 붙여넣습니다(`name`은 바꿔도 됩니다).
-2. **Install App** → **Install to workspace** → **허용**. **Bot User OAuth Token**
-   (`xoxb-...`)을 복사합니다.
-3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**에서
-   `connections:write`를 추가해 생성하고 토큰(`xapp-...`)을 복사합니다.
-4. 내 Slack 멤버 ID를 확인합니다(프로필 → ⋯ → **멤버 ID 복사**, `U...`).
-   여기 적은 소유자만 이연에게 일을 시킬 수 있습니다.
+연결할 메신저를 하나 이상 고르고, 각각 봇을 만들어 토큰과 내 사용자 ID를 준비합니다
+([메신저별 자세한 절차](skills/dori-mode/references/setup.md#messengers)).
 
-### 5. 설정
+- **Slack:** <https://api.slack.com/apps> → **Create New App** → **Paste a manifest**에
+  [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)을 붙여넣고 → **Install**.
+  Bot User OAuth Token(`xoxb-`)을 복사합니다. Basic Information → App-Level Tokens에서
+  `connections:write`로 토큰(`xapp-`)을 만듭니다. 내 ID: 프로필 → ⋯ → 멤버 ID 복사.
+- **Telegram:** @BotFather에게 `/newbot`을 보내고 토큰을 복사합니다. 그룹 대화도 받으려면
+  `/setprivacy` → Disable. 내 ID: @userinfobot에게 메시지. 새 봇에게도 메시지를 한 번 보내 두세요.
+- **Discord:** <https://discord.com/developers/applications> → New Application → Bot에서 토큰을
+  재발급해 복사하고 **Message Content Intent**를 켭니다. OAuth2 → URL Generator에서 `bot`과
+  View Channels, Send Messages, Read Message History, Add Reactions 권한으로 URL을 만들어
+  서버에 초대합니다. 내 ID: 개발자 모드 → 내 프로필 우클릭 → 사용자 ID 복사.
 
-토큰은 나만 읽을 수 있는 파일에 둡니다.
+### 5. 연결
+
+토큰은 표준 입력으로 저장합니다(`~/.config/iyen/secrets.env`, 권한 600). 그다음 메신저를
+연결합니다. `iyen setup`은 토큰을 확인하고 설정을 쓰며, `--greeting`을 주면 봇이 나에게
+첫 인사를 보냅니다.
 
 ```sh
-mkdir -p ~/.config/iyen && cat > ~/.config/iyen/slack.env <<'EOF'
-DORI_SLACK_TOKEN=xoxb-...
-DORI_SLACK_APP_TOKEN=xapp-...
-DORI_SLACK_OWNERS=U0123456789
-EOF
-chmod 600 ~/.config/iyen/slack.env
+printf %s 'xoxb-...' | iyen setup secret --name DORI_SLACK_TOKEN
+printf %s 'xapp-...' | iyen setup secret --name DORI_SLACK_APP_TOKEN
+iyen setup slack --owner U0123456789 --greeting "안녕하세요, 이연이에요. 연결됐어요."
+
+printf %s '123:ABC...' | iyen setup secret --name DORI_TELEGRAM_TOKEN
+iyen setup telegram --owner 123456789
+
+printf %s 'MTIz...' | iyen setup secret --name DORI_DISCORD_TOKEN
+iyen setup discord --owner 123456789012345678
 ```
 
-`~/.config/iyen/pi.json`에 Slack 어댑터와 답장 훅을 추가합니다. 경로는 절대 경로여야
-하니 `/home/you`를 내 홈 디렉터리로, 소유자 ID는 4단계에서 확인한 값으로 바꾸세요.
-
-```json
-"ingress": [{"id": "slack", "command": ["/home/you/.bun/bin/iyen", "ingress", "slack"], "owners": ["U0123456789"]}],
-"hooks": {"threadReply": ["/home/you/.bun/bin/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
-```
+이연이 일반 대화를 맥락으로 따라갈 채널은 `--ambient 채널ID`(여러 번 가능)로,
+소유자 외 다른 사람과도 대화하게 하려면 `--guests`로 지정합니다. 이연은 자기에게 온
+메시지를 받으면 👀 리액션을 남깁니다.
 
 ### 6. 실행과 테스트
 
 ```sh
 # 터미널 1: 서비스 (계속 실행해 두세요. hc 터미널이나 프로세스 관리자 권장)
-set -a; . ~/.config/iyen/slack.env; set +a
 iyen serve
 
 # 터미널 2: 리드를 띄우고 상태 확인
 iyen pi --model MODEL --effort low --cwd ~/iyen-work
-iyen health   # target.verified true, delivery "ready", ingress slack "running" 이면 정상
+iyen health   # target.verified true, delivery "ready", 모든 ingress가 "running"이면 정상
 ```
 
-Slack에서 앱 이름을 검색해 **메시지** 탭에서 DM을 보내면 리드가 같은 스레드로
-답합니다. 멈출 때는 리드의 hc 터미널을 먼저 종료하고 `iyen serve`를 끕니다.
+봇에게 DM을 보내면 리드가 같은 스레드로 답합니다. 멈출 때는 리드의 hc 터미널을 먼저
+종료하고 `iyen serve`를 끕니다.
 
 ### 문제 해결
 
-- `iyen health`에서 ingress가 `failed`이면 env 파일을 불러온 상태에서
-  `iyen ingress slack`을 직접 실행해 오류를 확인하세요(Ctrl+C로 종료).
+- `iyen health`에서 ingress가 `failed`이면 해당 어댑터를 직접 실행해 오류를 확인하세요
+  (예: `iyen ingress telegram`, Ctrl+C로 종료).
 - hc 터미널 안에서 `env: 'bun': No such file or directory`가 나오면 bun 설치 전에
   hc 서버가 떠 있던 경우입니다. PATH를 명시하거나(`hc run -- env PATH="$PATH" iyen serve`)
   hc를 재시작하세요.
 - `Managed Pi launch outcome unknown`이 나오면 이전 실행이 호스트 터미널을 남긴
   경우입니다. 그 터미널을 지우지 말고 같은 인자로 `iyen pi`를 다시 실행하면 서비스가
   정리합니다.
-- `DORI_SLACK_OWNERS`에 없는 사람의 메시지는 의도적으로 무시합니다.
+- 소유자가 아닌 사람의 메시지는 `--guests`로 설정하지 않으면 의도적으로 무시합니다.
+- 음성 메시지는 텍스트로 변환하지 않습니다.
 
 ## 고급 설정
 

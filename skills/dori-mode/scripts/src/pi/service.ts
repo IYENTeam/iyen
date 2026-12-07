@@ -15,6 +15,7 @@ import { statusOf, type Lane } from "../registry.ts";
 import { piSocket } from "./client.ts";
 import { deliverPiMail, handleCommon, inspectPiTarget, piFailures, piTarget, putPiMail } from "./common.ts";
 import { createPiContext } from "./context.ts";
+import { loadPiSecrets } from "./config.ts";
 import { deliverPiReports, isInternalPiReport } from "./report-delivery.ts";
 import { PiController } from "./controller.ts";
 import { acceptPiIngress, startPiIngress } from "./ingress.ts";
@@ -221,6 +222,7 @@ export class PiService {
 }
 
 export async function servePi(cfg: PiConfig) {
+  loadPiSecrets();
   const dir = cfg.common.stateDir;
   mkdirSync(dir, { recursive:true, mode:0o700 }); chmodSync(dir,0o700);
   const release = await acquireFileFence(join(dir,"pi-service.lock"), 1500);

@@ -31,9 +31,14 @@ export class Telegram {
     return { chat_id: t.chatId, ...(t.threadId ? { message_thread_id: t.threadId } : {}) };
   }
 
-  async send(t: TgTarget, text: string, rich = false): Promise<number> {
-    const r = await this.call<{ message_id: number }>("sendMessage", { ...this.where(t), text: guardText(text), ...(rich ? { parse_mode: "HTML" } : {}) });
+  async send(t: TgTarget, text: string, rich = false, replyTo?: number): Promise<number> {
+    const r = await this.call<{ message_id: number }>("sendMessage", { ...this.where(t), text: guardText(text), ...(rich ? { parse_mode: "HTML" } : {}),
+      ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}) });
     return r.message_id;
+  }
+
+  async react(chatId: number | string, messageId: number, emoji: string): Promise<void> {
+    await this.call("setMessageReaction", { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] });
   }
 
   async edit(t: TgTarget, messageId: number, text: string, rich = false): Promise<void> {

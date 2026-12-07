@@ -75,7 +75,7 @@ test("scope markers block local handlers and legacy launch before loading config
   const f = fixture(); await runPiCli(["status"], f.deps, { IYEN_PI_KEY: "lane" }); expect(f.calls[0]!.args.key).toBe("lane");
 });
 test("local handlers use Pi config; exit codes and invalid invocations are preserved", async () => {
-  for (const command of ["paths", "migrate", "heavy", "send", "presence", "transcribe", "inbound", "ingress", "doctor", "serve"]) { const f = fixture(); expect(await runPiCli([command], f.deps, {})).toBe(0); expect(f.locals).toEqual([command]); expect(f.calls).toEqual([]); }
+  for (const command of ["paths", "migrate", "setup", "heavy", "send", "presence", "transcribe", "inbound", "ingress", "doctor", "serve"]) { const f = fixture(); expect(await runPiCli([command], f.deps, {})).toBe(0); expect(f.locals).toEqual([command]); expect(f.calls).toEqual([]); }
   const install = fixture(); await runPiCli(["watchdog", "install", "--apply"], install.deps, {}); expect(install.locals).toEqual(["watchdog"]); expect(install.calls).toEqual([]);
   for (const [args, result, code] of [[["doctor"], { ok: false }, 2], [["can-launch"], { ok: false }, 4], [["close", "lane"], { closed: false }, 2], [["status"], { startup: "STARTUP_WAIT" }, 3], [["status"], { code: 7 }, 7]] as [string[], any, number][]) expect(await runPiCli(args, fixture(result).deps, {})).toBe(code);
   for (const args of [["pi"], ["input-status", "lane"], ["lead-handoff", "--operation-id", "op"], ["lead-handoff", "--operation-id", "op", "--no-mail", "--mail-id", "a"], ["watchdog", "bad"], ["unknown"], ["status", "--unknown"]]) { const f = fixture(); await expect(runPiCli(args, f.deps, {})).rejects.toThrow(); expect(f.calls).toEqual([]); }

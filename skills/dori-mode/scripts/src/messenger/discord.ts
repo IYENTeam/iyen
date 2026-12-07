@@ -18,14 +18,19 @@ export class Discord {
     private readonly base = "https://discord.com/api/v10",
   ) {}
 
-  async call<T = unknown>(method: "GET" | "POST" | "PATCH", path: string, body?: Record<string, unknown>): Promise<T> {
+  async call<T = unknown>(method: "GET" | "POST" | "PATCH" | "PUT", path: string, body?: Record<string, unknown>): Promise<T> {
     const res = await withBackoff(this.http, this.clock, { method, url: `${this.base}${path}`, headers: { Authorization: `Bot ${this.botToken}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }, undefined, retryAfter);
     if (res.status >= 300) throw new MessengerError(`discord ${method} ${path}: ${res.status} ${res.body.slice(0, 160)}`, res.status);
     return (res.body ? JSON.parse(res.body) : {}) as T;
   }
 
-  async send(channelId: string, content: string): Promise<string> {
-    return (await this.call<{ id: string }>("POST", `/channels/${channelId}/messages`, { content: guardText(content), allowed_mentions: { parse: [] } })).id;
+  async send(channelId: string, content: string, replyTo?: string): Promise<string> {
+    return (await this.call<{ id: string }>("POST", `/channels/${channelId}/messages`, { content: guardText(content), allowed_mentions: { parse: [] },
+      ...(replyTo ? { message_reference: { message_id: replyTo, fail_if_not_exists: false } } : {}) })).id;
+  }
+
+  async react(channelId: string, messageId: string, emoji: string): Promise<void> {
+    await this.call("PUT", `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`);
   }
 
   async edit(channelId: string, messageId: string, content: string): Promise<void> {

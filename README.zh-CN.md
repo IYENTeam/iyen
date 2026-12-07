@@ -41,58 +41,62 @@ iyen doctor   # 显示 "ok": true 即正常
 没有浏览器的机器请选择 "Copy code login"，用显示的 URL 登录后粘贴代码。Pi 会提示：在 Pi 这类
 第三方工具中使用 Claude 订阅时，按 token 从 Claude extra usage 计费，而不是计入套餐额度。
 
-### 4. 创建 Slack 应用
+### 4. 创建消息机器人
 
-1. <https://api.slack.com/apps> → **Create New App** → **Paste a manifest**，选择工作区并粘贴
-   [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)（可修改 `name`）。
-2. **Install App** → **Install to workspace** → **允许**，复制 **Bot User OAuth Token**（`xoxb-...`）。
-3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**，添加
-   `connections:write` 并生成，复制令牌（`xapp-...`）。
-4. 查看自己的 Slack 成员 ID（个人资料 → ⋯ → **复制成员 ID**，`U...`）。只有这里列出的所有者
-   才能给 Iyen 派发工作。
+选择要连接的一个或多个消息平台，分别创建机器人并准备令牌和自己的用户 ID
+（[各平台详细步骤](skills/dori-mode/references/setup.md#messengers)）。
 
-### 5. 配置
+- **Slack:** <https://api.slack.com/apps> → **Create New App** → **Paste a manifest**，粘贴 [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)
+  → **Install**。复制 Bot User OAuth Token（`xoxb-`）。在 Basic Information → App-Level Tokens 中用
+  `connections:write` 生成令牌（`xapp-`）。自己的 ID：个人资料 → ⋯ → 复制成员 ID。
+- **Telegram:** 给 @BotFather 发送 `/newbot` 并复制令牌。如需接收群聊，`/setprivacy` → Disable。
+  自己的 ID：给 @userinfobot 发消息。也请给新机器人发一条消息。
+- **Discord:** <https://discord.com/developers/applications> → New Application → Bot 中重置并复制令牌，
+  开启 **Message Content Intent**。OAuth2 → URL Generator 选择 `bot` 以及 View Channels、Send Messages、
+  Read Message History、Add Reactions，用生成的 URL 邀请到服务器。自己的 ID：开发者模式 → 右键自己 → 复制用户 ID。
+
+### 5. 连接
+
+令牌通过标准输入保存（`~/.config/iyen/secrets.env`，权限 600），然后连接消息平台。`iyen setup`
+会检查令牌并写入配置；加上 `--greeting` 时机器人会给你发送第一条消息。
 
 ```sh
-mkdir -p ~/.config/iyen && cat > ~/.config/iyen/slack.env <<'EOF'
-DORI_SLACK_TOKEN=xoxb-...
-DORI_SLACK_APP_TOKEN=xapp-...
-DORI_SLACK_OWNERS=U0123456789
-EOF
-chmod 600 ~/.config/iyen/slack.env
+printf %s 'xoxb-...' | iyen setup secret --name DORI_SLACK_TOKEN
+printf %s 'xapp-...' | iyen setup secret --name DORI_SLACK_APP_TOKEN
+iyen setup slack --owner U0123456789 --greeting "你好，我是 Iyen，已经连接好了。"
+
+printf %s '123:ABC...' | iyen setup secret --name DORI_TELEGRAM_TOKEN
+iyen setup telegram --owner 123456789
+
+printf %s 'MTIz...' | iyen setup secret --name DORI_DISCORD_TOKEN
+iyen setup discord --owner 123456789012345678
 ```
 
-在 `~/.config/iyen/pi.json` 中加入 Slack 适配器和回复钩子。路径必须是绝对路径，请把
-`/home/you` 和所有者 ID 换成自己的值:
-
-```json
-"ingress": [{"id": "slack", "command": ["/home/you/.bun/bin/iyen", "ingress", "slack"], "owners": ["U0123456789"]}],
-"hooks": {"threadReply": ["/home/you/.bun/bin/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
-```
+用 `--ambient 频道ID`（可多次）指定 Iyen 作为上下文跟随日常对话的频道；用 `--guests` 允许所有者以外的人
+与其对话。Iyen 收到发给自己的消息后会加上 👀 反应。
 
 ### 6. 运行与测试
 
 ```sh
 # 终端 1: 服务（请常驻运行，例如放在 hc 终端或进程管理器中）
-set -a; . ~/.config/iyen/slack.env; set +a
 iyen serve
 
 # 终端 2: 启动主导会话并检查
 iyen pi --model MODEL --effort low --cwd ~/iyen-work
-iyen health   # target.verified 为 true、delivery 为 "ready"、ingress slack 为 "running" 即正常
+iyen health   # target.verified 为 true、delivery 为 "ready"、所有 ingress 为 "running" 即正常
 ```
 
-在 Slack 中搜索应用名，在 **消息** 标签页发送私信，主导会话会在同一线程回复。停止时先结束主导会话的
-hc 终端，再停止 `iyen serve`。
+给机器人发私信，主导会话会在同一线程回复。停止时先结束主导会话的 hc 终端，再停止 `iyen serve`。
 
 ### 故障排查
 
-- `iyen health` 中 ingress 为 `failed`：加载 env 文件后直接运行 `iyen ingress slack` 查看错误（Ctrl+C 结束）。
+- `iyen health` 中 ingress 为 `failed`：直接运行该适配器查看错误（例如 `iyen ingress telegram`，Ctrl+C 结束）。
 - hc 终端中出现 `env: 'bun': No such file or directory`：hc 服务在安装 bun 之前就已启动。请显式传入
   PATH（`hc run -- env PATH="$PATH" iyen serve`）或重启 hc。
 - `Managed Pi launch outcome unknown`：上次启动留下了主机终端。不要删除它，用相同参数重新运行
   `iyen pi`，服务会自动对账。
-- 不在 `DORI_SLACK_OWNERS` 中的人发来的消息会被有意忽略。
+- 未使用 `--guests` 时，所有者以外的人发来的消息会被有意忽略。
+- 语音消息不会被转写。
 
 ## 高级配置
 

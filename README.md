@@ -46,68 +46,70 @@ On a machine without a browser, pick the "copy code" login and paste the code
 back. Pi notes that a Claude subscription used from a third-party harness is
 billed per token from Claude extra usage, not from the plan limits.
 
-### 4. Create the Slack app
+### 4. Create a messenger bot
 
-1. Open <https://api.slack.com/apps> → **Create New App** → **Paste a manifest**,
-   choose your workspace and paste
-   [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)
-   (change `name` if you like).
-2. **Install App** → **Install to workspace** → **Allow**. Copy the
-   **Bot User OAuth Token** (`xoxb-...`).
-3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes**,
-   add `connections:write`, generate, copy the token (`xapp-...`).
-4. Find your own Slack member ID (profile → ⋯ → **Copy member ID**, `U...`).
-   Only listed owners can give Iyen work.
+Pick one or more messengers. For each, create the bot and collect its token(s) and
+your own user ID ([details per messenger](skills/dori-mode/references/setup.md#messengers)):
 
-### 5. Configure
+- **Slack:** <https://api.slack.com/apps> → **Create New App** → **Paste a manifest** with
+  [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json) → **Install**.
+  Copy the Bot User OAuth Token (`xoxb-`). Basic Information → App-Level Tokens → generate
+  one with `connections:write` (`xapp-`). Your ID: profile → ⋯ → Copy member ID.
+- **Telegram:** message @BotFather `/newbot` and copy the token. For group conversation,
+  `/setprivacy` → Disable. Your ID: message @userinfobot. Send your new bot one message.
+- **Discord:** <https://discord.com/developers/applications> → New Application → Bot: reset
+  and copy the token, enable **Message Content Intent**. OAuth2 → URL Generator: `bot` with
+  View Channels, Send Messages, Read Message History and Add Reactions; open the URL to
+  invite it. Your ID: Developer Mode → right-click yourself → Copy User ID.
 
-Save the tokens where only you can read them:
+### 5. Connect
+
+Store each token from stdin (it stays in `~/.config/iyen/secrets.env`, mode 600), then
+connect the messenger. `iyen setup` checks the token, writes the config and, with
+`--greeting`, sends you a first message from the bot:
 
 ```sh
-mkdir -p ~/.config/iyen && cat > ~/.config/iyen/slack.env <<'EOF'
-DORI_SLACK_TOKEN=xoxb-...
-DORI_SLACK_APP_TOKEN=xapp-...
-DORI_SLACK_OWNERS=U0123456789
-EOF
-chmod 600 ~/.config/iyen/slack.env
+printf %s 'xoxb-...' | iyen setup secret --name DORI_SLACK_TOKEN
+printf %s 'xapp-...' | iyen setup secret --name DORI_SLACK_APP_TOKEN
+iyen setup slack --owner U0123456789 --greeting "Hi, I'm Iyen. I'm connected."
+
+printf %s '123:ABC...' | iyen setup secret --name DORI_TELEGRAM_TOKEN
+iyen setup telegram --owner 123456789
+
+printf %s 'MTIz...' | iyen setup secret --name DORI_DISCORD_TOKEN
+iyen setup discord --owner 123456789012345678
 ```
 
-Add the Slack adapter and the reply hook to `~/.config/iyen/pi.json`. Paths must
-be absolute; replace `/home/you` with your home directory and the owner ID with
-the one from step 4:
-
-```json
-"ingress": [{"id": "slack", "command": ["/home/you/.bun/bin/iyen", "ingress", "slack"], "owners": ["U0123456789"]}],
-"hooks": {"threadReply": ["/home/you/.bun/bin/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
-```
+Add `--ambient CHANNEL_ID` (repeatable) for channels whose ordinary conversation Iyen
+should follow as context, and `--guests` to let people other than the owner talk to
+it. Iyen puts an eyes reaction on every message addressed to it once received.
 
 ### 6. Run and test
 
 ```sh
 # Terminal 1: the service (keep it running, e.g. in an hc terminal or a process supervisor)
-set -a; . ~/.config/iyen/slack.env; set +a
 iyen serve
 
 # Terminal 2: start the lead, then check it
 iyen pi --model MODEL --effort low --cwd ~/iyen-work
-iyen health   # expect target.verified true, delivery "ready", ingress slack "running"
+iyen health   # expect target.verified true, delivery "ready", every ingress "running"
 ```
 
-Send the app a direct message in Slack (search for the app name, open its
-**Messages** tab). The lead answers in the same thread. To stop, stop the lead's
-hc terminal and then `iyen serve`.
+Send the bot a direct message. The lead answers in the same thread. To stop, stop
+the lead's hc terminal and then `iyen serve`.
 
 ### Troubleshooting
 
-- `iyen health` shows ingress `failed`: run the adapter by hand to see its
-  error, with the env file loaded: `iyen ingress slack` (Ctrl+C to stop).
+- `iyen health` shows an ingress `failed`: run that adapter by hand to see its error,
+  e.g. `iyen ingress telegram` (Ctrl+C to stop).
 - `env: 'bun': No such file or directory` inside an hc terminal: the hc server
   started before bun was installed. Pass PATH explicitly
   (`hc run -- env PATH="$PATH" iyen serve`) or restart hc.
 - `Managed Pi launch outcome unknown`: an earlier start left a host terminal.
   Keep that terminal and retry `iyen pi` with the same arguments so the service
   can reconcile it; do not delete it first.
-- Messages from people not in `DORI_SLACK_OWNERS` are ignored on purpose.
+- Messages from people who are not owners are ignored unless you ran setup with `--guests`.
+- Voice messages are not transcribed.
 
 ## Advanced setup
 

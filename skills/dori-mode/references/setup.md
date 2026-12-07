@@ -48,30 +48,45 @@ with explicit installation authorization. Never overwrite an existing config
 with this example. Machine names must match Herdr Core discovery; remote
 failures must not silently fall back to local execution.
 
-## Slack
+## Messengers
 
-`iyen ingress slack` is the Socket Mode ingress adapter; `iyen serve` runs it from the
-`ingress` config. It forwards DMs to the bot and @mentions of it from the listed owners
-only, keeps each event in `stateDir/slack-ingress/pending.json` until the service ACKs
-it, and re-emits pending events after a restart. Replies go through `hooks.threadReply`
-with the thread reference `slack:CHANNEL/THREAD_TS`.
+Iyen receives messages through one ingress adapter per messenger, which `iyen serve`
+runs from the `ingress` config. Each adapter forwards direct messages, mentions and
+replies to Iyen from the listed owners. It also forwards ordinary conversation from
+the channels listed in `ambientChannels`, marked as ambient so the lead treats it as
+context rather than an assignment. Other people's messages pass only when
+`allowGuestConversations` is true, and then carry guest authority. Every event stays
+in `stateDir/<id>-ingress/pending.json` until the service accepts it, and the adapter
+then adds an eyes reaction to messages addressed to Iyen as a read receipt. Replies
+go through `hooks.threadReply` (`iyen send --ref {thread}`); thread references look
+like `slack:CHANNEL/TS`, `telegram:CHAT/MESSAGE` and `discord:CHANNEL/MESSAGE`.
 
-Create the Slack app from [slack-app-manifest.json](slack-app-manifest.json): Socket
-Mode on, bot events `message.im` and `app_mention`, the App Home messages tab enabled,
-and bot scopes `chat:write`, `im:history`, `im:read`, `app_mentions:read` and
-`channels:history`. Install it, then create an app-level token with
-`connections:write`. Start `iyen serve` with:
+Tokens live in `secrets.env` next to `pi.json` (mode 600), loaded by `iyen serve`
+and the messenger commands. Store each one from stdin so it never appears in shell
+history or a process list:
 
 ```sh
-DORI_SLACK_TOKEN=xoxb-...       # bot token
-DORI_SLACK_APP_TOKEN=xapp-...   # app-level token
-DORI_SLACK_OWNERS=U0123,U0456   # owner user IDs, same as ingress owners
+printf %s "$TOKEN" | iyen setup secret --name DORI_SLACK_TOKEN
 ```
 
-```json
-"ingress": [{"id": "slack", "command": ["/absolute/path/iyen", "ingress", "slack"], "owners": ["U0123"]}],
-"hooks": {"threadReply": ["/absolute/path/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
+| Messenger | Create the bot | Secrets | Owner ID |
+|---|---|---|---|
+| Slack | api.slack.com/apps → Create New App → Paste a manifest ([slack-app-manifest.json](slack-app-manifest.json)) → Install. Basic Information → App-Level Tokens → generate one with `connections:write`. Invite the bot to ambient channels. | `DORI_SLACK_TOKEN` (xoxb), `DORI_SLACK_APP_TOKEN` (xapp) | profile → Copy member ID (`U…`) |
+| Telegram | Talk to @BotFather: `/newbot`. For group ambient conversation, `/setprivacy` → Disable, then add the bot to the group. The owner must message the bot once before it can greet them. | `DORI_TELEGRAM_TOKEN` | numeric user ID (message @userinfobot) |
+| Discord | discord.com/developers → New Application → Bot: reset token, enable **Message Content Intent**. OAuth2 → URL Generator: scope `bot`, permissions View Channels, Send Messages, Read Message History, Add Reactions; open the URL to invite it. | `DORI_DISCORD_TOKEN` | Developer Mode → right-click profile → Copy User ID |
+
+Then connect it. `iyen setup` checks the token against the messenger, writes the
+`ingress` entry and reply hook into `pi.json` (replacing an earlier entry for the
+same messenger), and with `--greeting` sends the owner a first direct message:
+
+```sh
+iyen setup slack --owner U0123456789 --ambient C0123456789 --greeting "Hi, I'm Iyen. I'm connected."
+iyen setup telegram --owner 123456789 --ambient -1001234567890
+iyen setup discord --owner 123456789012345678 --guests
 ```
+
+Restart `iyen serve` afterwards; `iyen health` shows each ingress as `running`.
+Voice messages are not transcribed by the adapters.
 
 ## Start and operate
 

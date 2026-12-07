@@ -43,59 +43,66 @@ iyen doctor   # "ok": true なら正常
 サブスクリプションを Pi のようなサードパーティのハーネスで使うと、プランの上限ではなく Claude の
 extra usage からトークン単位で課金されると Pi が表示します。
 
-### 4. Slack アプリを作成
+### 4. メッセンジャーボットを作成
 
-1. <https://api.slack.com/apps> → **Create New App** → **Paste a manifest** でワークスペースを選び、
-   [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json) を貼り付けます（`name` は変更可）。
-2. **Install App** → **Install to workspace** → **許可**。**Bot User OAuth Token**（`xoxb-...`）をコピー。
-3. **Basic Information** → **App-Level Tokens** → **Generate Token and Scopes** で
-   `connections:write` を追加して生成し、トークン（`xapp-...`）をコピー。
-4. 自分の Slack メンバー ID（プロフィール → ⋯ → **メンバー ID をコピー**、`U...`）を確認します。
-   ここに書いたオーナーだけが Iyen に作業を依頼できます。
+接続するメッセンジャーを 1 つ以上選び、それぞれボットを作ってトークンと自分のユーザー ID を
+用意します（[メッセンジャー別の詳細](skills/dori-mode/references/setup.md#messengers)）。
 
-### 5. 設定
+- **Slack:** <https://api.slack.com/apps> → **Create New App** → **Paste a manifest** に [`slack-app-manifest.json`](skills/dori-mode/references/slack-app-manifest.json)
+  を貼り付け → **Install**。Bot User OAuth Token（`xoxb-`）をコピー。Basic Information →
+  App-Level Tokens で `connections:write` のトークン（`xapp-`）を生成。自分の ID: プロフィール → ⋯ → メンバー ID をコピー。
+- **Telegram:** @BotFather に `/newbot` を送りトークンをコピー。グループの会話も受け取るなら
+  `/setprivacy` → Disable。自分の ID: @userinfobot にメッセージ。新しいボットにも一度メッセージを送ります。
+- **Discord:** <https://discord.com/developers/applications> → New Application → Bot でトークンを
+  再発行してコピーし、**Message Content Intent** を有効化。OAuth2 → URL Generator で `bot` と
+  View Channels、Send Messages、Read Message History、Add Reactions を選び、URL からサーバーに招待。
+  自分の ID: 開発者モード → 自分を右クリック → ユーザー ID をコピー。
+
+### 5. 接続
+
+トークンは標準入力から保存します（`~/.config/iyen/secrets.env`、権限 600）。次にメッセンジャーを
+接続します。`iyen setup` はトークンを確認して設定を書き込み、`--greeting` を付けるとボットから
+最初のメッセージが届きます。
 
 ```sh
-mkdir -p ~/.config/iyen && cat > ~/.config/iyen/slack.env <<'EOF'
-DORI_SLACK_TOKEN=xoxb-...
-DORI_SLACK_APP_TOKEN=xapp-...
-DORI_SLACK_OWNERS=U0123456789
-EOF
-chmod 600 ~/.config/iyen/slack.env
+printf %s 'xoxb-...' | iyen setup secret --name DORI_SLACK_TOKEN
+printf %s 'xapp-...' | iyen setup secret --name DORI_SLACK_APP_TOKEN
+iyen setup slack --owner U0123456789 --greeting "こんにちは、Iyen です。接続しました。"
+
+printf %s '123:ABC...' | iyen setup secret --name DORI_TELEGRAM_TOKEN
+iyen setup telegram --owner 123456789
+
+printf %s 'MTIz...' | iyen setup secret --name DORI_DISCORD_TOKEN
+iyen setup discord --owner 123456789012345678
 ```
 
-`~/.config/iyen/pi.json` に Slack アダプターと返信フックを追加します。パスは絶対パスで、
-`/home/you` と オーナー ID を自分の値に置き換えます:
-
-```json
-"ingress": [{"id": "slack", "command": ["/home/you/.bun/bin/iyen", "ingress", "slack"], "owners": ["U0123456789"]}],
-"hooks": {"threadReply": ["/home/you/.bun/bin/iyen", "send", "slack", "--ref", "{thread}", "--text", "{text}"]}
-```
+Iyen が普段の会話を文脈として追うチャンネルは `--ambient チャンネルID`（複数可）、オーナー以外とも
+会話させるなら `--guests` を指定します。Iyen は自分宛てのメッセージを受け取ると 👀 リアクションを付けます。
 
 ### 6. 起動とテスト
 
 ```sh
 # ターミナル 1: サービス（hc ターミナルやプロセス管理で常駐）
-set -a; . ~/.config/iyen/slack.env; set +a
 iyen serve
 
 # ターミナル 2: リードを起動して確認
 iyen pi --model MODEL --effort low --cwd ~/iyen-work
-iyen health   # target.verified true、delivery "ready"、ingress slack "running" なら正常
+iyen health   # target.verified true、delivery "ready"、すべての ingress が "running" なら正常
 ```
 
-Slack でアプリ名を検索し、**メッセージ** タブから DM を送るとリードが同じスレッドで返信します。
-止めるときはリードの hc ターミナルを先に終了し、次に `iyen serve` を止めます。
+ボットに DM を送るとリードが同じスレッドで返信します。止めるときはリードの hc ターミナルを先に終了し、
+次に `iyen serve` を止めます。
 
 ### トラブルシューティング
 
-- `iyen health` で ingress が `failed`: env ファイルを読み込んだ状態で `iyen ingress slack` を
-  直接実行してエラーを確認します（Ctrl+C で終了）。
+- `iyen health` で ingress が `failed`: そのアダプターを直接実行してエラーを確認します
+  （例: `iyen ingress telegram`、Ctrl+C で終了）。
 - hc ターミナルで `env: 'bun': No such file or directory`: bun のインストール前に hc サーバーが
   起動していました。PATH を明示する（`hc run -- env PATH="$PATH" iyen serve`）か hc を再起動します。
 - `Managed Pi launch outcome unknown`: 前回の起動がホストターミナルを残しています。削除せずに
   同じ引数で `iyen pi` を再実行するとサービスが整理します。
-- `DORI_SLACK_OWNERS` にない人のメッセージは意図的に無視します。
+- オーナー以外のメッセージは `--guests` を指定しない限り意図的に無視します。
+- 音声メッセージは文字起こししません。
 
 ## 詳細設定
 
