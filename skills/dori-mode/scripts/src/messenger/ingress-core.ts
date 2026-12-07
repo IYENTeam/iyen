@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { atomicJson } from "../journal.ts";
+import type { SlackWorkPolicy } from "../config.ts";
 
 export type Platform = "slack" | "telegram" | "discord";
 /**
@@ -15,7 +16,7 @@ export type IngressEvent = {
   readonly user: string;
   readonly text: string;
   readonly authority?: "guest" | "bot";
-  readonly metadata: { readonly platform: Platform; readonly channel: string; readonly messageId: string; readonly kind: MessageKind };
+  readonly metadata: { readonly platform: Platform; readonly channel: string; readonly messageId: string; readonly kind: MessageKind; readonly slackChannelType?: string };
 };
 export type Candidate = Omit<IngressEvent, "authority">;
 
@@ -43,7 +44,7 @@ export const parseThreadRef = (ref: string): { platform: Platform; channel: stri
   return null;
 };
 
-export type IngressPolicy = { readonly owners: readonly string[]; readonly allowGuests: boolean; readonly ambientChannels: readonly string[] };
+export type IngressPolicy = { readonly owners: readonly string[]; readonly allowGuests: boolean; readonly ambientChannels: readonly string[]; readonly slackWork?: SlackWorkPolicy };
 
 /**
  * Mirrors the service's admission rule so a message the service would reject never
@@ -53,6 +54,7 @@ export const admit = (event: Candidate, policy: IngressPolicy): IngressEvent | n
   if (event.metadata.kind === "ambient" && !policy.ambientChannels.includes(event.metadata.channel)) return null;
   if (event.metadata.kind === "handoff") return { ...event, authority: "bot" };
   if (policy.owners.includes(event.user)) return event;
+  if (policy.slackWork && event.metadata.platform === "slack" && event.metadata.kind !== "ambient") return { ...event, authority: "guest" };
   return policy.allowGuests ? { ...event, authority: "guest" } : null;
 };
 

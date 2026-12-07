@@ -8,6 +8,7 @@ import { deliverPiMail, handleCommon, inspectPiTarget, piTarget, putPiMail } fro
 import type { PiContext } from "./types.ts";
 import { threadOf } from "../threads/model.ts";
 import { workThreads } from "./threads.ts";
+import { handleRestrictedSlackText, recordSlackWorkDecision, slackWorkRole } from "./slack-work.ts";
 
 export type IngressSource = IngressConfig | string;
 type ControlDispatch = (action: string, args: Record<string, any>) => Promise<unknown>;
@@ -23,23 +24,38 @@ const bounded = (value: unknown, max: number) => typeof value === "string" && va
 
 /** Only configured producer identities confer owner authority. Payload metadata cannot confer it. */
 export const acceptPiIngress = async (ctx: PiContext, source: IngressSource, event: any, dispatch: ControlDispatch = (action, args) => controlDispatch(ctx,action,args)): Promise<any> => {
-  const dialog = await acceptPiDialog(ctx, source, event);
-  if (dialog) return dialog;
   const sourceId = typeof source === "string" ? source : source.id;
   const configured = ctx.cfg.common.ingress.find(row => row.id === sourceId);
+  const restricted = configured?.slackWork && (!event || slackWorkRole(configured, event) !== "global-owner");
+  if (!restricted) {
+    const dialog = await acceptPiDialog(ctx, source, event);
+    if (dialog) return dialog;
+  }
   if (!configured || !event || !bounded(event.id, 512) || !bounded(event.thread, 1024) || !bounded(event.user, 512) || typeof event.text !== "string" || event.text.length > 1024 * 1024) throw new Error("Untrusted or incomplete inbound event");
   const owner = configured.owners.includes(event.user) && event.authority !== "guest" && event.authority !== "bot";
   const guest = configured.allowGuestConversations === true && event.authority === "guest";
+  const id = `inbound:${sourceId}:${event.thread}:${event.id}`;
+  const restrictedRole = restricted ? slackWorkRole(configured, event) : undefined;
+  const pauseMatch = restrictedRole === "channel-owner" && event.control === undefined && event.interaction === undefined && event.metadata?.kind !== "ambient"
+    ? /^(?:<@[UW][A-Z0-9]+>[ \t]+)?iyen work pause ([a-z0-9_-]{1,64})$/.exec(event.text.trim()) : null;
+  const delegatedPause = restrictedRole === "channel-owner" && event.interaction === undefined && event.metadata?.kind !== "ambient" &&
+    (pauseMatch || (event.control?.action === "pause" && typeof event.control.args?.key === "string"));
+  if (restricted && !delegatedPause) return gate(ctx).run(id, () => {
+    if (restrictedRole === "channel-owner" && (event.interaction !== undefined || event.control?.action === "approval-respond"))
+      return Promise.resolve(recordSlackWorkDecision(ctx, configured, event, id, "approval"));
+    if (event.control !== undefined) return Promise.resolve({ accepted: false, operationId: id, state: "refused" });
+    return handleRestrictedSlackText(ctx, configured, event, id);
+  });
+  if (delegatedPause) event = { ...event, control: { action: "pause", args: { key: pauseMatch ? pauseMatch[1] : event.control.args.key } } };
   // A role bot is heard only in a ticket thread the lead handed work to, re-checked here against hc.
   const handedOff = event.authority === "bot" && !owner ? await workThreads(ctx).handoffFor(event.thread) : [];
-  if (!owner && !guest && !handedOff.length) throw new Error("Inbound sender is not eligible");
-  if (!owner && event.control !== undefined) throw new Error("Guest controls require lead mediation and owner authority");
-  const id = `inbound:${sourceId}:${event.thread}:${event.id}`;
+  if (!owner && !guest && !handedOff.length && !delegatedPause) throw new Error("Inbound sender is not eligible");
+  if (!owner && !delegatedPause && event.control !== undefined) throw new Error("Guest controls require lead mediation and owner authority");
   return gate(ctx).run(id, async () => {
     if (event.control !== undefined) {
       const control = event.control;
       if (!control || !["pause", "resume", "object-done", "approval-respond"].includes(control.action) || !control.args || typeof control.args !== "object" || Array.isArray(control.args)) throw new Error("Unsupported inbound control");
-      const authorization = { source: sourceId, user: event.user, authority: "owner", sourceMessageId: event.id, thread: event.thread };
+      const authorization = { source: sourceId, user: event.user, authority: delegatedPause ? "channel-owner" : "owner", sourceMessageId: event.id, thread: event.thread };
       const payload = JSON.stringify({ control, text: event.text, authorization });
       const previous = ctx.inbox.get(id);
       if (previous) {
@@ -59,14 +75,18 @@ export const acceptPiIngress = async (ctx: PiContext, source: IngressSource, eve
         key = selected.key;
       }
       const lane = typeof key === "string" ? await ctx.registry.read(key) : undefined;
-      if (!lane || lane.thread !== event.thread || (lane.role === "lead" && control.action !== "approval-respond") || statusOf(lane) === "closed") throw new Error("Control belongs to another lane or thread");
+      if (!lane || lane.thread !== event.thread || (lane.role === "lead" && control.action !== "approval-respond") || statusOf(lane) === "closed") {
+        if (delegatedPause) return { accepted: false, operationId: id, state: "refused" };
+        throw new Error("Control belongs to another lane or thread");
+      }
       const target = piTarget(lane);
       const row = ctx.inbox.put({ id, target: "owner-control", text: payload, source: sourceId, thread: event.thread, sourceMessageId: event.id, ownerUser: event.user,
         metadata: { ingressAuthorization: authorization, piTarget: target, piGeneration: lane.runtime!.generation }, attachmentInstance: lane.runtime!.hostInstanceId, state: "queued", at: new Date().toISOString() });
       if (row.attachmentInstance !== lane.runtime!.hostInstanceId || (row.metadata as any)?.piGeneration !== lane.runtime!.generation || JSON.stringify((row.metadata as any)?.piTarget) !== JSON.stringify(target)) throw new Error("Control belongs to another Pi epoch; never replay");
       if (row.state !== "sent") await ctx.inbox.deliver(id, async () => {
         await inspectPiTarget(ctx, lane);
-        await dispatch(control.action, { ...control.args, operationId: id });
+        if (delegatedPause && slackWorkRole(configured, event) !== "channel-owner") throw new Error("Slack owner delegation no longer applies");
+        await dispatch(control.action, { ...control.args, operationId: id, ...(delegatedPause ? { expectedSlackThread: event.thread } : {}) });
         return {};
       });
       health(ctx, sourceId, { lastAcceptedAt: new Date().toISOString() });

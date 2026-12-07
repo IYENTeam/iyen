@@ -96,6 +96,10 @@ export const deliverPiMail = async (ctx: PiContext, id: string): Promise<any> =>
   if (row.state === "sent") return receipt(row);
   if ((row.metadata as any)?.piReportBatch || row.state === "unknown" || row.state === "sending") return reconcile(ctx, row, target);
   if (row.state === "abandoned" || row.abandonment) throw new Error("Abandoned input cannot be replayed");
+  const sourceId = row.source;
+  const ingressSource = sourceId && ctx.cfg.common.ingress.find(source => source.id === sourceId);
+  if (ingressSource && ingressSource.slackWork && row.target === "lead" && (!row.ownerUser || !ingressSource.owners.includes(row.ownerUser)))
+    throw new Error("Restricted Slack input cannot be delivered to the lead");
   const snap = await inspectPiTarget(ctx, lane);
   const steer = row.ownerUser && row.source && lane.role === "lead" && snap.steerReady && ctx.cfg.common.ingress.some(i => i.id === row!.source && i.owners.includes(row!.ownerUser!));
   if (lane.dispatchBlocked || lane.runtime?.held || snap.held || (snap.inputReady === false && !steer) || !["idle", "running"].includes(snap.state)) return { queued: true, operationId: id };

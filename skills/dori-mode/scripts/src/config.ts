@@ -15,7 +15,12 @@ export type RuntimeConfig = {
   approvalPolicy: "untrusted" | "on-request" | "never";
   roles: { lead: RoleConfig; lane: RoleConfig };
 };
-export type IngressConfig = { id: string; command: string[]; owners: string[]; allowGuestConversations?: boolean; ambientChannels?: string[] };
+export type SlackWorkPolicy = {
+  channelOwnerUserIds?: Record<string, string[]>;
+  guestWork?: string[];
+  scopedReviewUserIds?: string[];
+};
+export type IngressConfig = { id: string; command: string[]; owners: string[]; allowGuestConversations?: boolean; ambientChannels?: string[]; slackWork?: SlackWorkPolicy };
 export type DoriConfig = {
   schemaVersion: 2; stateDir: string; personaDir?: string; leadWorkspace?: string; laneWorkspace: string; workspaces: readonly string[];
   ignorePanes: readonly string[]; leadPane: string; defaultCwd: string; runtime: RuntimeConfig;
@@ -69,11 +74,22 @@ export const parseConfig = (raw: Record<string, any>, home = homedir()): DoriCon
   if (!Number.isFinite(cfg.workThresholdSec) || cfg.workThresholdSec <= 0) throw new TypeError("workThresholdSec must be a positive number");
   if (!Number.isInteger(cfg.heavySlots)) throw new Error("heavySlots must be an integer");
   if (Object.values(cfg.guard).some(n => !Number.isFinite(n) || n < 0)) throw new Error("Invalid guard threshold");
+  if (!Array.isArray(cfg.ingress) || cfg.ingress.some(i => !i?.id || !Array.isArray(i.command) || !i.command.length || !Array.isArray(i.owners) || !i.owners.length)) throw new Error("Ingress needs id, command argv and owners");
+  const listOf = (value: unknown, pattern: RegExp) => Array.isArray(value) && value.every(id => typeof id === "string" && pattern.test(id));
+  const channel = /^[CG][A-Z0-9]+$/, user = /^[UW][A-Z0-9]+$/;
+  for (const source of cfg.ingress) {
+    if (source.slackWork === undefined) continue;
+    const policy = source.slackWork, map = policy?.channelOwnerUserIds;
+    if (source.id !== "slack" || !policy || typeof policy !== "object" || Array.isArray(policy) ||
+      Object.keys(policy).some(key => !["channelOwnerUserIds", "guestWork", "scopedReviewUserIds"].includes(key)) ||
+      (map !== undefined && (!map || typeof map !== "object" || Array.isArray(map) || Object.entries(map).some(([id, users]) => !channel.test(id) || !listOf(users, user)))) ||
+      (policy.guestWork !== undefined && !listOf(policy.guestWork, channel)) ||
+      (policy.scopedReviewUserIds !== undefined && !listOf(policy.scopedReviewUserIds, user))) throw new Error("Invalid Slack work policy");
+  }
   if (cfg.ingress.some(i => i.allowGuestConversations !== undefined && typeof i.allowGuestConversations !== "boolean")) throw new Error("allowGuestConversations must be boolean");
   if (cfg.ingress.some(i => i.ambientChannels !== undefined && (!Array.isArray(i.ambientChannels) || i.ambientChannels.some(c => typeof c !== "string" || !c)))) throw new Error("ambientChannels must be a list of channel IDs");
   if (new Set(cfg.ingress.map(i => i.id)).size !== cfg.ingress.length) throw new Error("Ingress IDs must be unique");
   for (const hook of Object.values(cfg.hooks)) if (!Array.isArray(hook) || !hook.length || hook.some(x => typeof x !== "string")) throw new Error("Hooks must be nonempty argv arrays");
-  if (!Array.isArray(cfg.ingress) || cfg.ingress.some(i => !i.id || !Array.isArray(i.command) || !i.command.length || !Array.isArray(i.owners) || !i.owners.length)) throw new Error("Ingress needs id, command argv and owners");
   return { ...cfg, stateDir: expandHome(process.env.DORI_STATE_DIR ?? cfg.stateDir, home), defaultCwd: expandHome(cfg.defaultCwd, home), leadPane: process.env.DORI_LEAD_PANE ?? cfg.leadPane };
 };
 export const loadConfig = async (path = configPath(), home = homedir()): Promise<DoriConfig> => {

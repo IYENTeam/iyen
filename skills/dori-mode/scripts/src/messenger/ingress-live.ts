@@ -26,7 +26,7 @@ export const runLiveIngress = async (platform: string, source: string, config: D
   const log = (line: string) => console.error(line);
   const base = {
     spool: new IngressSpool(`${config.stateDir}/${source}-ingress/pending.json`),
-    policy: { owners: entry.owners, allowGuests: entry.allowGuestConversations === true, ambientChannels: entry.ambientChannels ?? [] },
+    policy: { owners: entry.owners, allowGuests: entry.allowGuestConversations === true, ambientChannels: entry.ambientChannels ?? [], slackWork: entry.slackWork },
     emit: (line: string) => { process.stdout.write(line + "\n"); },
     log, acks: console, sleep: (ms: number) => Bun.sleep(ms),
   };

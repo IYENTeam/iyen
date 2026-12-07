@@ -15,7 +15,8 @@ const replyHook = (iyen: string) => [iyen, "send", "--ref", "{thread}", "--text"
 export const withMessenger = (raw: Record<string, any>, platform: Platform, iyen: string, setup: MessengerSetup): { config: Record<string, any>; replyHookKept: boolean } => {
   if (!isAbsolute(iyen)) throw new Error("The iyen executable path must be absolute");
   if (!setup.owners.length) throw new Error("At least one --owner is required");
-  const entry = { id: platform, command: [iyen, "ingress", platform], owners: setup.owners,
+  const savedWork = platform === "slack" && Array.isArray(raw.ingress) ? raw.ingress.find((row: any) => row?.id === platform)?.slackWork : undefined;
+  const entry = { id: platform, command: [iyen, "ingress", platform], owners: setup.owners, ...(savedWork === undefined ? {} : { slackWork: savedWork }),
     ...(setup.ambientChannels.length ? { ambientChannels: setup.ambientChannels } : {}), ...(setup.guests ? { allowGuestConversations: true } : {}) };
   const ingress = [...(Array.isArray(raw.ingress) ? raw.ingress.filter((row: any) => row?.id !== platform) : []), entry];
   const current = raw.hooks?.threadReply;

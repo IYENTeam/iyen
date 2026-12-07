@@ -108,8 +108,33 @@ the lead's hc terminal and then `iyen serve`.
 - `Managed Pi launch outcome unknown`: an earlier start left a host terminal.
   Keep that terminal and retry `iyen pi` with the same arguments so the service
   can reconcile it; do not delete it first.
-- Messages from people who are not owners are ignored unless you ran setup with `--guests`.
+- By default, messages from people who are not owners are ignored unless you ran setup with `--guests` or opted into the restricted Slack work pilot.
 - Voice messages are not transcribed.
+
+## Slack work pilot
+
+Add `slackWork` to the `slack` ingress entry in local `pi.json`. Example with fictional IDs:
+
+```json
+{
+  "channelOwnerUserIds": { "CEXAMPLE": ["UDELEGATE"] },
+  "guestWork": ["CEXAMPLE"],
+  "scopedReviewUserIds": ["UREVIEWER"]
+}
+```
+
+Use the Slack app's bot token for pilot replies. A channel delegate can run
+`iyen work pause <lane-key>` in the Slack thread assigned to a non-lead lane.
+Guests can run `iyen work text-stats <text>` in a configured channel. This uses
+no model or shell and posts only the counts, as the bot in the source thread.
+Restricted free-form messages are not forwarded to the lead. The global owner
+keeps the existing conversation and control paths.
+
+Explicit requests for protected operations are recorded in
+`<stateDir>/pi/slack-work/owner-decisions.json`. The file is an operator review
+ledger, not an execution queue or a thread-state transition. The pilot has no
+review/media executor, automatic approval, cross-thread delivery, or isolated
+general-purpose guest lane. Keep those paths disabled until separately verified.
 
 ## Advanced setup
 

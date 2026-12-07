@@ -15,10 +15,11 @@ export const toSlackCandidate = (event: any, selfUserId: string, knownThread: (c
   if (event.subtype !== undefined && event.subtype !== "file_share") return null;
   if (typeof event.user !== "string") return null;
   const kind = event.type === "message" && event.channel_type === "im" ? "dm"
-    : event.type === "app_mention" || event.text.includes(`<@${selfUserId}>`) ? "mention"
+    : event.type === "app_mention" || event.text.includes(`<@${selfUserId}>`) || /^iyen work[ \t]/.test(event.text.trim()) ? "mention"
     : root !== event.ts && knownThread(event.channel, root) ? "reply"
     : "ambient";
-  return candidate("slack", event.channel, event.ts, root, event.user, event.text, kind);
+  const result = candidate("slack", event.channel, event.ts, root, event.user, event.text, kind);
+  return typeof event.channel_type === "string" ? { ...result, metadata: { ...result.metadata, slackChannelType: event.channel_type } } : result;
 };
 
 export type IngressSocket = { send(data: string): void; close(): void };
@@ -48,8 +49,11 @@ export const runSlackIngress = async (deps: SlackIngressDeps): Promise<void> => 
     try { message = JSON.parse(raw); } catch { deps.log("SLACK_INGRESS_BAD_FRAME"); return; }
     if (message.type === "disconnect") { ws.close(); return; }
     const found = message.type === "events_api" ? toSlackCandidate(message.payload?.event, deps.selfUserId, deps.knownThread, deps.handoffThread, deps.selfBotId) : null;
-    if (found && found.metadata.kind !== "handoff" && !deps.policy.owners.includes(found.user) && !deps.policy.allowGuests) deps.log(`SLACK_INGRESS_SKIP_NON_OWNER ${found.id}`);
-    pipe.offer(found);
+    if (found && found.metadata.kind !== "handoff" && !deps.policy.owners.includes(found.user) && !deps.policy.allowGuests && !deps.policy.slackWork) deps.log(`SLACK_INGRESS_SKIP_NON_OWNER ${found.id}`);
+    // Slack app_mention may omit channel_type. For restricted work, let the
+    // corresponding message event supply it instead of spooling a weaker copy.
+    if (!(deps.policy.slackWork && message.payload?.event?.type === "app_mention" && found &&
+      !deps.policy.owners.includes(found.user) && !found.metadata.slackChannelType)) pipe.offer(found);
     if (typeof message.envelope_id === "string") ws.send(JSON.stringify({ envelope_id: message.envelope_id }));
   };
 
