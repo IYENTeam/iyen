@@ -37,7 +37,7 @@ mock.module(root+"pi/transport.ts",()=>({withPiServiceCalls:(_authorize,fn)=>fn(
  if(a==="failures")return [];
  throw Error("unexpected "+a);
 },machineRun:async()=>{throw Error("unexpected remote command");},stopPi:async()=>{throw Error("no stop");},startPi:async()=>{throw Error("no start");},findPi:async()=>undefined,exitedPi:async()=>false,inspectPiTerminal:async()=>{throw Error("no terminal");}}));
-mock.module(root+"freshness.ts",()=>({freshnessTick:async()=>[]}));
+mock.module(root+"pi/threads.ts",()=>({workThreads:()=>({tick:async()=>[],handoffFor:async()=>[]}),forwardThreadNotices:async()=>{},handleThread:async()=>{throw Error("no threads");},followThreadEvents:()=>()=>{},workIdFor:()=>undefined}));
 mock.module(root+"supervision.ts",()=>({supervisionTick:async()=>[]}));
 mock.module(root+"done-flow.ts",()=>({watchTick:async()=>[],closeLane:async()=>{throw Error("no close");},claimDone:async()=>{throw Error("no claim");},objectDone:async()=>{throw Error("no object");}}));
 const {defaultConfig}=await import(root+"config.ts"),{createPiContext}=await import(root+"pi/context.ts"),{PiService}=await import(root+"pi/service.ts");

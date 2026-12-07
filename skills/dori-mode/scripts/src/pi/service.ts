@@ -1,10 +1,8 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { acquireFileFence } from "../binding-fence.ts";
-import { freshnessTick } from "../freshness.ts";
 import { supervisionTick } from "../supervision.ts";
 import { turnFailure } from "../turn-failure.ts";
 import { postHook } from "../mailbox.ts";
@@ -23,6 +21,7 @@ import { pollPiDialogs } from "./dialogs.ts";
 import { handlePiWatchdogNotification } from "./maintenance.ts";
 import { handleLanes } from "./lanes.ts";
 import { handleLead, restoreLead } from "./lead.ts";
+import { followThreadEvents, forwardThreadNotices, handleThread, workThreads } from "./threads.ts";
 import { callPi } from "./transport.ts";
 import type { PiCaller, PiConfig, PiContext } from "./types.ts";
 
@@ -45,18 +44,20 @@ async function scopedCli(ctx: PiContext, payload: any, caller: PiCaller, send: (
 }
 
 const laneActions = new Set(["launch","adopt","pause","resume","close","claim-done","object-done","retire","recover","reopen"]);
-const laneControls = new Set(["report","status","claim-done","checkpoint-record","checkpoint-list","lesson-add","lesson-list"]);
+const laneControls = new Set(["report","status","claim-done","checkpoint-record","checkpoint-list","lesson-add","lesson-list","thread"]);
 const leadControls = new Set([
   ...laneActions,"input","input-status","status","health","can-launch","report","reply","approval-list","approval-respond",
   "mail-list","mail-resolve","work-start","work-stop","work-similar","worklog-record","worklog-update","worklog-list",
   "worklog-show","worklog-render","checkpoint-record","checkpoint-list","lesson-add","lesson-list","lead-detach",
-  "lead-restart","lead-restart-status","sync","watch","freshness","dead-panes","guard",
+  "lead-restart","lead-restart-status","sync","watch","dead-panes","guard","thread","thread-list","thread-answer","thread-audit",
 ]);
 
 export class PiService {
   private readonly queue = new SerialQueue();
   private nextWatch = 0;
   private nextObservation = 0;
+  private nextThreads = 0;
+  private threadsDirty = true;
   private readonly controller: PiController;
   constructor(readonly ctx: PiContext) { this.controller = new PiController(ctx); }
 
@@ -87,6 +88,7 @@ export class PiService {
     if (action === "launch" && caller.role === "lead" && typeof args.briefText !== "string") throw new Error("Scoped Pi launch requires briefText from the requesting machine");
     if (action === "watchdog-notify") return handlePiWatchdogNotification(this.ctx,args,caller);
     if (action === "pi" || action.startsWith("lead-")) return handleLead(this.ctx, action, args, caller);
+    if (action.startsWith("thread")) return handleThread(this.ctx, action, args, caller);
     if (laneActions.has(action)) return handleLanes(this.ctx, action, args, caller);
     return handleCommon(this.ctx, action, args, caller);
   }
@@ -169,6 +171,9 @@ export class PiService {
     if (failed.length) throw new Error("Pi failure notifications incomplete");
   }
 
+  /** An hc event for a managed work terminal; the next tick reconciles instead of waiting a minute. */
+  threadsChanged() { this.threadsDirty = true; }
+
   /** The control pump also runs while a native input awaits its durable entry. */
   controls() {
     return this.queue.run("state", () => this.controller.run("controls", async () => {
@@ -200,13 +205,21 @@ export class PiService {
           let deps: ReturnType<PiContext["flow"]>;
           try { deps = ctx.flow(lane); } catch { errors.push(`flow:${lane.key}`); continue; }
           const scoped = { ...deps, runtime: { ...deps.runtime, inspect: () => inspectPiTarget(ctx,lane) }, registry: new Proxy(ctx.registry, { get(target, property) { if (property === "open") return async () => [lane]; const value = Reflect.get(target, property); return typeof value === "function" ? value.bind(target) : value; } }) };
-          await phase(`freshness:${lane.key}`, async () => { await inspectPiTarget(ctx,lane); return freshnessTick(scoped, homedir()); });
           await phase(`supervision:${lane.key}`, () => supervisionTick(scoped, mail => {
             const lead = open.find(row => row.key === "lead" && row.role === "lead" && row.runtime?.state !== "stopped" && !row.piLead?.detachedAt);
             if (!lead) throw new Error("Current Pi lead unavailable for observation");
             return putPiMail(ctx,lead,mail);
           }));
         }
+      }
+      if (this.threadsDirty || Date.now() >= this.nextThreads) {
+        this.threadsDirty = false;
+        this.nextThreads = Date.now() + 60_000;
+        // Work-state monitoring reports through lead notices; an hc outage must not stall lane delivery.
+        try {
+          for (const line of await workThreads(ctx).tick()) if (line.startsWith("THREAD_TICK_FAILED")) console.error("Iyen threads:", line);
+          await forwardThreadNotices(ctx);
+        } catch (error) { console.error("Iyen threads:", error instanceof Error ? error.message : String(error)); }
       }
       const batched = new Set<string>();
       await phase("reports", () => deliverPiReports(ctx, batched), false);
@@ -251,9 +264,11 @@ export async function servePi(cfg: PiConfig) {
     let controls: Promise<unknown> | undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let stopIngress: (()=>unknown) | undefined;
+    let stopThreadEvents: (()=>void) | undefined;
     try {
       chmodSync(socket,0o600);
       stopIngress = await startPiIngress(service.ctx, (source,event) => service.ingress(source.id,event));
+      stopThreadEvents = followThreadEvents(() => service.threadsChanged());
       timer = setInterval(() => {
         controls ??= service.controls().catch(error => console.error("Iyen controls:",error.message)).finally(() => { controls = undefined; });
         active ??= service.tick().catch(error => console.error("Iyen monitor:",error.message)).finally(() => { active = undefined; });
@@ -265,6 +280,7 @@ export async function servePi(cfg: PiConfig) {
       });
     } finally {
       clearInterval(timer);
+      stopThreadEvents?.();
       await stopIngress?.();
       await server.stop();
       await active;

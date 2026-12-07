@@ -35,16 +35,21 @@ export const runLiveIngress = async (platform: string, source: string, config: D
   if (platform === "slack") {
     const bot = new Slack(fetchHttp, realClock, { token: required("DORI_SLACK_TOKEN") });
     const app = new Slack(fetchHttp, realClock, { token: required("DORI_SLACK_APP_TOKEN") });
-    const selfUserId = String((await bot.call("auth.test", {})).user_id ?? "");
+    const auth = await bot.call("auth.test", {});
+    const selfUserId = String(auth.user_id ?? "");
     if (!selfUserId) throw new Error("Slack auth.test returned no user_id");
-    const ledger = `${config.stateDir}/slack-threads.json`;
+    const ledger = `${config.stateDir}/slack-threads.json`, handoffs = `${config.stateDir}/threads/handoffs.json`;
     return runSlackIngress({
       ...withReaction(async event => {
         try { await bot.call("reactions.add", { channel: event.metadata.channel, timestamp: event.metadata.messageId, name: "eyes" }); }
         catch (error) { if (!(error instanceof MessengerError && error.code === "already_reacted")) throw error; }
       }),
       connectionUrl: async () => String((await app.call("apps.connections.open", {})).url),
-      open: socket, selfUserId,
+      open: socket, selfUserId, ...(typeof auth.bot_id === "string" ? { selfBotId: auth.bot_id } : {}),
+      handoffThread: (channel, rootTs) => {
+        try { return (JSON.parse(readFileSync(handoffs, "utf8")) as { thread: string }[]).some(row => row.thread === `slack:${channel}/${rootTs}`); }
+        catch { return false; }
+      },
       knownThread: (channel, rootTs) => {
         try { return (JSON.parse(readFileSync(ledger, "utf8")) as { channel: string; rootTs: string }[]).some(t => t.channel === channel && t.rootTs === rootTs); }
         catch { return false; }

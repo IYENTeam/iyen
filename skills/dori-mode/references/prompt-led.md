@@ -32,7 +32,7 @@ finished owner request from a timer or idle agent.
    source/thread/request identity and operate the actual runtime.
 6. After interruption read checkpoint list, status, mail receipts and live files/
    tests before deciding continuation or recovery. Checkpoints and lessons never
-   replay commands. Minute-level supervision sends freshness/runtime/configured
+   replay commands. Minute-level supervision sends runtime/configured
    goal-budget observations to the lead; it neither invents usage nor restarts,
    resumes or prompts workers based on stale/budget labels. Heartbeat loss keeps
    existing safety holds. Runtime failure and pending native requests retain their
@@ -95,14 +95,11 @@ new launches require explicit model and effort. Adoption retains its optional le
 Exact Pi session validation and installed ingress/group grants remain intact. No schema
 migration or production installation is performed by these repository changes.
 
-Worker report recording never immediately posts raw text to Slack. Off by default,
-`autoPostReports: true` deliberately enables the separate freshness path using
-postAfterMin, an explicit structured report and a configured threadReply hook.
-It scrubs paths, preserves stable report IDs/unknown-send fences and posts a report
-at most once. Normal lead replies remain contextual and are chosen by the lead.
-This option is transport convenience, never completion evidence or permission to
-post generic lifecycle/status messages. nudgeAfterMin now defines a lead freshness
-warning threshold, not automatic worker prompts.
+Worker reports and lane lifecycle events never post to owner threads. They reach
+the lead only; owner threads carry only replies the lead chose to write. Work state
+changes are `th.*` hc labels written by `iyen thread` (see scripts.md), never
+messenger lines. nudgeAfterMin defines a lead freshness warning threshold, not
+automatic worker prompts.
 
 The optional `inbound slack` thread/unread poller emits diagnostic candidates and
 count hints. It is not active authenticated ingress and its raw INBOUND stdout

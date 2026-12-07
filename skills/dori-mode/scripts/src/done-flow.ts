@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { type DoriConfig, type ArgvTemplate, fill } from "./config.ts";
+import type { DoriConfig } from "./config.ts";
 import { type Lane, type Registry, isRemovedOmpLane, statusOf, withStatus } from "./registry.ts";
 import { type Clock, iso, type Runner } from "./run.ts";
 import type { RuntimeControl } from "./runtime/types.ts";
@@ -7,7 +7,6 @@ import { checkDone, type SignalIo } from "./signals.ts";
 export type FlowDeps = {
   run: Runner; clock: Clock; registry: Registry; config: DoriConfig; runtime: RuntimeControl;
   exists?: (path: string) => boolean | Promise<boolean>; signalIo?: SignalIo;
-  post?: (id: string, hook: ArgvTemplate, values: Record<string, string>) => Promise<void>;
   queueInput?: (key: string, text: string, operationId: string) => Promise<void>;
 };
 const signalIo = (deps: FlowDeps, lane: Lane): SignalIo => ({ cwd: lane.cwd ?? deps.config.defaultCwd, ...deps.signalIo });
@@ -101,14 +100,6 @@ export const closeLane = async (deps: FlowDeps, lane: Lane, note: string): Promi
     const result = await deps.run(["git", "-C", fenced.repository ?? deps.config.defaultCwd, "worktree", "remove", wt]);
     if (result.code !== 0) return { closed: false, lines: [...lines, `REFUSED ${lane.key}: worktree cleanup failed`] };
     cleanup.push(`worktree ${wt} removed`);
-  }
-  const hook = deps.config.hooks.threadDone;
-  if (hook && lane.thread !== "none") {
-    try {
-      if (deps.post) await deps.post(`done:${lane.key}:${lane.cycle ?? 1}`, hook, { thread: lane.thread, text: note, key: lane.key });
-      else if ((await deps.run(fill(hook, { thread: lane.thread, text: note, key: lane.key }))).code !== 0) throw new Error();
-      cleanup.push("thread marked done");
-    } catch { cleanup.push("thread delivery unknown; inspect outbox"); }
   }
   if (lane.tab || lane.pane) {
     // Unbind first: this deliberate kill must not surface as DEAD_PANE.

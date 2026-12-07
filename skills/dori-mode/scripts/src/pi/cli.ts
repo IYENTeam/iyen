@@ -34,6 +34,11 @@ const defaults: PiCliDeps = {
   },
   output: (value, json) => console.log(!json && typeof value === "string" ? value : JSON.stringify(value, null, 2)),
 };
+const threadHelp = `  thread VERB --id WORK [--title T] [--assignee lead|lane:KEY|bot:ROLE] [--parent WORK] ...
+    receive | take | progress --note T | wait --wait decision|review|hand|info:REF --text-file Q --next-ask +4h
+    need --wait hand|info:REF | ask --text-file Q --next-ask +4h | block --block CAUSE | handoff --to TARGET
+    propose --evidence SIGNALS | done --end completed --evidence SIGNALS | done --end cancelled|declined --evidence REF | reopen --note REF
+  thread list | thread answer --thread REF --answer-ts TS [--wait decision:ID] | thread audit [--date YYYY-MM-DD] [--write]`;
 export const piHelp = `iyen — native Pi messenger lead and lanes
 
   pi --model MODEL --effort LEVEL [--on MACHINE] [--cwd DIR]
@@ -48,18 +53,19 @@ export const piHelp = `iyen — native Pi messenger lead and lanes
   lead-handoff --from-instance ID --from-generation N --session-id ID --address ADDRESS --operation-id ID (--mail-id ID ... | --no-mail)
   lead-restart --operation-id ID --source-message-id ID
   lead-restart-status --operation-id ID
-  launch KEY --title T --brief FILE --done SIGNALS [--thread REF] [--cwd DIR] --model M --effort E [--worktree] [--on MACHINE]
+  launch KEY --title T --brief FILE --done SIGNALS [--thread REF] [--work ID] [--media video|file --material REF ...] [--cwd DIR] --model M --effort E [--worktree] [--on MACHINE]
   input KEY --text-file FILE [--operation-id ID]
   input-status KEY --operation-id ID [--text-file FILE]
   report KEY --kind milestone|blocker|question|halted|done --text-file FILE --event-id ID
   reply --thread REF --text-file FILE [--operation-id ID]
+${threadHelp}
   claim-done [KEY] --evidence TEXT
   object-done KEY --reason TEXT [--reason TEXT]
   pause KEY | resume KEY | close KEY [--note TEXT]
   retire KEY --operation-id ID --evidence TEXT --expected-instance ID --expected-generation N [--expected-terminal-id ID|absent]
   recover KEY | reopen KEY [--text-file FILE] [--new-session --handoff-file FILE]
   adopt KEY --thread-id ID --pane ID --title T --brief FILE --done SIGNALS [--model M --effort E] --transfer-confirmed
-  sync [--write] | can-launch [--on MACHINE] | watch | freshness | dead-panes | guard [--on MACHINE]
+  sync [--write] | can-launch [--on MACHINE] | watch | dead-panes | guard [--on MACHINE]
   approval list | approval respond ID --response-file FILE [--operation-id ID (required for native Pi)]
   approval respond ID --response-file FILE --source-message-id ID (current attached lead)
   mail list | mail resolve ID --box inbox|outbox --state queued|sent --evidence TEXT
@@ -87,7 +93,7 @@ const scopedCommands: Record<string, true> = {
   input: true, "input-status": true, reply: true, report: true, "claim-done": true, "object-done": true,
   pause: true, resume: true, close: true, retire: true, reopen: true, recover: true, sync: true,
   approval: true, mail: true, work: true, worklog: true, checkpoint: true, lesson: true, "lead-detach": true, "lead-restart": true, "lead-restart-status": true,
-  watch: true, freshness: true, "dead-panes": true, guard: true,
+  watch: true, "dead-panes": true, guard: true, thread: true,
 };
 export const piScopedHelp = `iyen — scoped service commands
 
@@ -100,6 +106,7 @@ export const piScopedHelp = `iyen — scoped service commands
   input-status KEY --operation-id ID [--text-file FILE]
   reply --thread REF --text-file FILE [--operation-id ID]
   report KEY --kind milestone|blocker|question|halted|done --text-file FILE --event-id ID
+  thread progress|block|need|propose --id WORK [--note T | --block CAUSE | --wait hand|info:REF | --evidence SIGNALS]
   claim-done KEY --evidence TEXT | object-done KEY --reason TEXT
   pause KEY | resume KEY | close KEY [--note TEXT]
   retire KEY --operation-id ID --evidence TEXT --expected-instance ID --expected-generation N [--expected-terminal-id ID|absent]
@@ -119,6 +126,14 @@ export const piScopedHelp = `iyen — scoped service commands
 Service authorization applies to every operation. Attached lead lifecycle uses lead-detach.
 Unknown deliveries are never automatically replayed.`;
 
+/** `+30m`, `+4h`, `+1d`, epoch milliseconds or an ISO time. */
+const when = (value: string, now = Date.now()): number => {
+  const relative = /^\+(\d+)([mhd])$/.exec(value);
+  const at = relative ? now + Number(relative[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[relative[2] as "m" | "h" | "d"] : /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+  if (!Number.isSafeInteger(at)) throw new Error(`Invalid time ${value}`);
+  return at;
+};
+
 /** A scope marker always prohibits local handlers, even when empty or invalid. */
 export const isPiScoped = (env: NodeJS.ProcessEnv = process.env): boolean =>
   Object.keys(env).some(name => /^(?:IYEN_PI_(?:CONTEXT|LANE_KEY|LANE_TOKEN|CONTROL_DIR|INSTANCE|ROLE|KEY|TOKEN)|DORI_(?:CONTEXT|LANE_KEY|LANE_TOKEN))$/.test(name) && env[name] !== undefined);
@@ -129,7 +144,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
   const rest = command ? argv.slice(1) : argv;
   const scopedInvocation = isPiScoped(env);
   const flags = parseArgs({ args: rest, allowPositionals: true, strict: true, options: Object.fromEntries([
-    ...["instance", "generation", "from-instance", "from-generation", "from-session-id", "address", "session-id", "on", "title", "brief", "done", "thread", "model", "effort", "repository", "request-id", "request", "source", "next-action", "notes", "outcome", "stage", "cwd", "pane", "evidence", "note", "loop", "to", "ref", "text", "edit", "greeting", "name", "text-file", "operation-id", "event-id", "kind", "thread-id", "from-thread-id", "session-file", "terminal-id", "response-file", "source-message-id", "state-dir", "handoff-file", "key", "box", "state", "expected-instance", "expected-generation", "expected-terminal-id"].map(k => [k, { type: "string" }]),
+    ...["instance", "generation", "from-instance", "from-generation", "from-session-id", "address", "session-id", "on", "title", "brief", "done", "thread", "model", "effort", "repository", "request-id", "request", "source", "next-action", "notes", "outcome", "stage", "cwd", "pane", "evidence", "note", "loop", "to", "ref", "text", "edit", "greeting", "name", "text-file", "operation-id", "event-id", "kind", "thread-id", "from-thread-id", "session-file", "terminal-id", "response-file", "source-message-id", "state-dir", "handoff-file", "key", "box", "state", "expected-instance", "expected-generation", "expected-terminal-id", "id", "assignee", "wait", "ask-ts", "next-ask", "block", "end", "parent", "answer-ts", "media", "work", "date"].map(k => [k, { type: "string" }]),
     ...["stop", "write", "worktree", "transfer-confirmed", "dry-run", "apply", "help", "new-session", "no-mail", "json", "guests"].map(k => [k, { type: "boolean" }]),
     ["owner", { type: "string", multiple: true }],
     ["ambient", { type: "string", multiple: true }],
@@ -137,6 +152,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
     ["mail-id", { type: "string", multiple: true }],
     ["reason", { type: "string", multiple: true }],
     ["tag", { type: "string", multiple: true }],
+    ["material", { type: "string", multiple: true }],
   ]) as any });
   const values = flags.values as Record<string, string | boolean | string[] | undefined>;
   const opt = (name: string): string | undefined => typeof values[name] === "string" ? String(values[name]) : undefined;
@@ -199,7 +215,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
       else throw new Error("usage: iyen work start --title T | stop ID | similar [--title T] [--tag TAG ...]");
       break;
     case "launch": case "adopt":
-      result = await call(command, { key, title: need("title"), brief: need("brief"), ...(scopedInvocation ? {briefText: await deps.readText(need("brief"))} : {}), done: need("done"), thread: opt("thread"), cwd: opt("cwd"), on: opt("on"), model: opt("model"), effort: opt("effort"), worktree: Boolean(values.worktree), operationId, pane: opt("pane"), address: opt("address"), sessionId: opt("session-id"), threadId: opt("thread-id"), transferConfirmed: Boolean(values["transfer-confirmed"]) }); break;
+      result = await call(command, { key, title: need("title"), brief: need("brief"), media: opt("media"), material: values.material ?? [], work: opt("work"), ...(scopedInvocation ? {briefText: await deps.readText(need("brief"))} : {}), done: need("done"), thread: opt("thread"), cwd: opt("cwd"), on: opt("on"), model: opt("model"), effort: opt("effort"), worktree: Boolean(values.worktree), operationId, pane: opt("pane"), address: opt("address"), sessionId: opt("session-id"), threadId: opt("thread-id"), transferConfirmed: Boolean(values["transfer-confirmed"]) }); break;
     case "input": case "reply": result = await call(command, { key, text, thread: opt("thread"), operationId }); break;
     case "input-status": result = await call(command, { key, text, operationId: need("operation-id") }); break;
     case "report": result = await call(command, { key, text, kind: need("kind"), eventId: need("event-id") }); break;
@@ -219,7 +235,17 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
         key === "resolve" ? await call("mail-resolve", { id: flags.positionals[1], box: need("box"), state: need("state"), evidence: need("evidence") }) :
         (() => { throw new Error("mail list|resolve required"); })(); break;
     case "guard": result = await call(command, opt("on") ? { on: opt("on") } : undefined); break;
-    case "watch": case "freshness": case "dead-panes":
+    case "thread": {
+      const verb = flags.positionals[0];
+      if (verb === "list") result = await call("thread-list", {});
+      else if (verb === "answer") result = await call("thread-answer", { thread: need("thread"), answerTs: need("answer-ts"), wait: opt("wait") });
+      else if (verb === "audit") result = await call("thread-audit", { date: opt("date"), write: Boolean(values.write) });
+      else result = await call("thread", { verb, id: need("id"), title: opt("title"), owner: opt("assignee"), wait: opt("wait"), askTs: opt("ask-ts"),
+        nextAsk: opt("next-ask") === undefined ? undefined : when(need("next-ask")), block: opt("block"), to: opt("to"), end: opt("end"), evidence: opt("evidence"),
+        parent: opt("parent"), note: opt("note"), text });
+      break;
+    }
+    case "watch": case "dead-panes":
       result = await call(command); break;
     default: throw new Error(`Unknown command ${command}`);
   }

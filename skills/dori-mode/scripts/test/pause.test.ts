@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { pauseLane, resumeLane } from "../src/pause.ts";
-import { freshnessTick } from "../src/freshness.ts";
 import type { Lane } from "../src/registry.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 let state: ReturnType<typeof withState>;
@@ -21,7 +20,6 @@ test("failed pause persists dispatch barrier across restart and prevents nudges"
  expect((await pauseLane(d,lane,"wait")).code).toBe(3);
  const restarted = depsFor(w,fakeClock(10000000),state.dir);
  expect((await restarted.registry.read(lane.key))?.dispatchBlocked).toBe(true);
- expect(await freshnessTick(restarted,"/home/test")).toEqual([]);
  expect(w.runtimeCalls).toEqual(["hold"]);
 });
 test("pause cannot stop a closing lane and resume cannot wake a working lane", async () => {
@@ -30,12 +28,3 @@ test("pause cannot stop a closing lane and resume cannot wake a working lane", a
  expect((await resumeLane(d,lane,"go")).code).toBe(2);
 });
 
-for (const kind of ["omp", "codex"] as const) test(`${kind} idle freshness never prompts a worker automatically`, async () => {
- const w = newWorld(), clock = fakeClock(10000000), d = depsFor(w,clock,state.dir);
- await d.registry.write({ ...lane, runtime: { kind, backend: "herdr-tui", threadId: "native-session", state: "idle",
-   hostInstanceId: "host", generation: 1, binaryVersion: "18.15.0" } });
- const acts = await freshnessTick(d,"/home/test");
- expect(w.runtimeCalls?.length ?? 0).toBe(0);
- expect((await d.registry.read(lane.key))?.lastNudgeAt).toBeUndefined();
- expect(acts.map(act => act.kind)).toEqual([]);
-});

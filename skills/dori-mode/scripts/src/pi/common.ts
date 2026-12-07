@@ -1,5 +1,4 @@
 import { savedServiceBinding } from "./binding.ts";
-import { homedir } from "node:os";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -13,7 +12,6 @@ import { DeliveryDeferred, Mailbox, postHook, type Mail } from "../mailbox.ts";
 import { realClock, type Runner } from "../run.ts";
 import { alertReasons, type HostSample } from "../host-guard.ts";
 import { canLaunch } from "../routing.ts";
-import { freshnessTick } from "../freshness.ts";
 import { watchTick } from "../done-flow.ts";
 import { SerialQueue } from "../journal.ts";
 import { reconcilePiReport } from "./report-delivery.ts";
@@ -269,13 +267,13 @@ export const handleCommon = async (ctx: PiContext, action: string, args: any, ca
     }
     return action === "dead-panes" ? drift.map(line => `RUNTIME_UNREACHABLE ${line}`) : { rows, drift, unregistered: [] };
   }
-  if (action === "watch" || action === "freshness") {
+  if (action === "watch") {
     const result: any[] = [];
     for (const lane of await ctx.registry.open()) {
       try { await inspectPiTarget(ctx, lane); } catch { result.push(`RUNTIME_UNREACHABLE ${lane.key}`); continue; }
       const deps = ctx.flow(lane);
       const scoped = { ...deps, registry: new Proxy(ctx.registry, { get(target, property) { if (property === "open") return async () => [lane]; const value = Reflect.get(target, property); return typeof value === "function" ? value.bind(target) : value; } }) };
-      result.push(...(action === "watch" ? await watchTick(scoped) : await freshnessTick(scoped, homedir())));
+      result.push(...await watchTick(scoped));
     }
     return result;
   }

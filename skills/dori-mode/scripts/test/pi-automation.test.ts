@@ -23,6 +23,7 @@ mock.module(root+"pi/transport.ts",()=>({withPiServiceCalls:(_hook,effect)=>effe
  if(a==="approval"){answers++;return {};}
  throw Error("unexpected "+a);
 },findPi:async()=>undefined,exitedPi:async()=>false,machineRun:async()=>{throw Error("no remote commands");},stopPi:async()=>{throw Error("no stop");},startPi:async()=>{throw Error("no start");},inspectPiTerminal:async()=>{throw Error("no terminal");}}));
+mock.module(root+"pi/threads.ts",()=>({workThreads:()=>({tick:async()=>[],handoffFor:async()=>[]}),forwardThreadNotices:async()=>{},handleThread:async()=>{throw Error("no threads");},followThreadEvents:()=>()=>{},workIdFor:()=>undefined}));
 mock.module(root+"pi/lanes.ts",()=>({handleLanes:async(_c,a,v)=>{controls++;if(controlFail)throw Error("lost control ack");return {code:0};}}));
 const {Registry}=await import(root+"registry.ts"),{Mailbox}=await import(root+"mailbox.ts"),{defaultConfig}=await import(root+"config.ts");
 const {PiService}=await import(root+"pi/service.ts"),{putPiMail,piFailures,hostSample}=await import(root+"pi/common.ts"),{acceptPiIngress}=await import(root+"pi/ingress.ts");
@@ -33,7 +34,7 @@ const registry=new Registry(dir);await registry.write(lane("lead"));await regist
 const ctx={cfg:{common:cfg,local:{binary:"/pi",node:"/node",root:"/state"},machines:{}},registry,inbox:new Mailbox(dir,"inbox"),outbox:new Mailbox(dir,"outbox"),operations:new Mailbox(dir,"operations"),
  run:async argv=>{assert.equal(argv[0],"fake-hook");hooks++;if(hookFail)return {code:1,out:"",err:"lost ack"};return {code:0,out:"",err:""};},
  input:async(k,text,id)=>{const row=await ctx.inbox.deliver(id,async()=>{sends++;const turnId="pi-entry:session-"+k+":"+id;native.set(id,{turnId});return {turnId};});return {turnId:row.turnId};},
- flow:l=>({config:cfg,registry,clock:{now:()=>Date.now()},run:ctx.run,runtime:{inspect:async()=>({...target(l.key),state:"idle",goal:null}),hold:async()=>{throw Error("no automatic holds");},release:async()=>{throw Error("no automatic release");},stop:async()=>{throw Error("no automatic stop");},input:ctx.input},post:async(id,hook,values)=>{const {postHook}=await import(root+"mailbox.ts");return postHook(ctx.outbox,ctx.run,id,hook,values);}})};
+ flow:l=>({config:cfg,registry,clock:{now:()=>Date.now()},run:ctx.run,runtime:{inspect:async()=>({...target(l.key),state:"idle",goal:null}),hold:async()=>{throw Error("no automatic holds");},release:async()=>{throw Error("no automatic release");},stop:async()=>{throw Error("no automatic stop");},input:ctx.input}})};
 let service=new PiService(ctx);
 const event=(id,control,user="owner",thread="worker-thread")=>({id,user,thread,text:"owner instruction",...(user==="guest"?{authority:"guest"}:{}),...(control?{control}:{})});
 if(scenario==="controls"){
@@ -52,9 +53,9 @@ if(scenario==="tick"){
  putPiMail(ctx,worker,{id:"old",target:"worker",text:"do not replay",state:"queued",at:new Date().toISOString()});
  await registry.update("worker",l=>({...l,runtime:{...l.runtime,generation:2},report:{id:"report",text:"verified progress",at:1}}));
  putPiMail(ctx,lead,{id:"once",target:"lead",text:"deliver once",state:"queued",at:new Date().toISOString()});
- await assert.rejects(service.tick(),/input:old/);assert.equal(ctx.inbox.get("old").state,"queued");assert.equal(ctx.inbox.get("once").state,"sent");assert.equal(hooks,1);
+ await assert.rejects(service.tick(),/input:old/);assert.equal(ctx.inbox.get("old").state,"queued");assert.equal(ctx.inbox.get("once").state,"sent");assert.equal(hooks,0); // lane report text never reaches the owner thread
  assert.equal(ctx.inbox.list().filter(r=>r.id.startsWith("supervision:")).length,1);const prior=sends;
- await assert.rejects(service.tick(),/input:old/);assert.equal(sends,prior);assert.equal(hooks,1);
+ await assert.rejects(service.tick(),/input:old/);assert.equal(sends,prior);assert.equal(hooks,0);
 }
 if(scenario==="failures"){
  failures.set("worker",[{turnId:"pi-entry:session-worker:native",error:{message:"401 unauthorized"}}]);

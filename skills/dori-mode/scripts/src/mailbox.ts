@@ -61,7 +61,7 @@ export class Mailbox {
     // persisted. Publish the in-memory state only after durable replacement.
     atomicJson(this.path, next); this.rows = next; return saved;
   }
-  async deliver(id: string, action: (row: Mail) => Promise<{ turnId?: string }>): Promise<Mail> {
+  async deliver(id: string, action: (row: Mail) => Promise<{ turnId?: string; metadata?: unknown }>): Promise<Mail> {
     return this.queue.run(id, async () => {
       const row = this.rows[id]; if (!row) throw new Error("Unknown mail");
       if (row.state === "sent") return row;
