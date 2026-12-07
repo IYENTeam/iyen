@@ -7,6 +7,7 @@ import { LANE_KEY, type Lane, statusOf, withStatus } from "../registry.ts";
 import { doneSyntaxErrors } from "../signals.ts";
 import { canLaunch } from "../routing.ts";
 import { hostSample } from "./common.ts";
+import { handleCfLane, launchCfLane } from "./cf-lanes.ts";
 import { callPi, exitedPi, inspectPiTerminal, machineRun, startPi, stopPi } from "./transport.ts";
 import { workIdFor, workThreads } from "./threads.ts";
 import type { PiCaller, PiContext, PiLaunch, PiTarget } from "./types.ts";
@@ -349,11 +350,16 @@ export async function handleLanes(ctx: PiContext, action: string, args: any, cal
     const refused = await requireMaterial(ctx, args, caller);
     if (refused) return refused;
   }
+  if (action === "launch" && args.kind !== undefined && args.kind !== "hc") {
+    if (args.kind !== "cf") throw new Error("Lane kind must be hc or cf");
+    return launchCfLane(ctx, args);
+  }
   if (action === "launch" || action === "adopt" || action === "recover" || action === "reopen")
     return operation(ctx, action, args, intent => action === "launch" ? launch(ctx, args, intent) : action === "adopt" ? adopt(ctx, args) : recover(ctx, action, args, intent));
   if (action === "retire") return retire(ctx, args);
   const lane = await ctx.registry.read(key);
   if (!lane) throw new Error(`Unknown lane ${key}`);
+  if (lane.kind === "cf") return handleCfLane(ctx, action, args, lane);
   targetOf(lane);
   const deps = ctx.flow(lane);
   if (action === "pause") return pauseLane(deps, lane, args.note ?? "Owner requested pause");

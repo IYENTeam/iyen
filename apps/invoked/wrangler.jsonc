@@ -1,0 +1,17 @@
+{
+  // Local only: `bun run dev` (wrangler dev) or the Miniflare tests. Not deployed by this repository.
+  "name": "iyen-invoked",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-09-01",
+  "durable_objects": { "bindings": [{ "name": "RUNS", "class_name": "RunStore" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RunStore"] }],
+  "vars": {
+    "ALLOWED_TOOLS": "",
+    "SKILLAR_MCP_URL": "https://skillar.sh/mcp",
+    "MODEL_URL": "",
+    "MODEL_NAME": "",
+    "STEP_DELAY_MS": "0",
+    "MAX_STEPS": "40"
+  }
+  // Secrets: LEAD_TOKENS, SKILLAR_MCP_TOKEN, MODEL_API_KEY (wrangler secret / .dev.vars).
+}

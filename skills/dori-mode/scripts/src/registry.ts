@@ -23,7 +23,18 @@ export type Retirement = {
   readonly paneClose?: { readonly terminalId: string; readonly attempted: boolean; readonly confirmed: boolean };
 };
 
+/** The lead's record of an invoked Cloudflare run. Reports up to lastReportSeq were delivered to the lead. */
+export type CfRun = {
+  readonly launchId: string; readonly allowedTools: readonly string[]; readonly lastReportSeq: number;
+  readonly runId?: string; readonly runStatus?: string;
+  /** The #69 work id (thread or branch) this lane reports on, when launched with --thread or --work. */
+  readonly work?: string;
+};
+
 export type Lane = {
+  /** Absent means "hc", so lanes recorded before cf lanes existed keep their behaviour. */
+  readonly kind?: "hc" | "cf";
+  readonly cf?: CfRun;
   readonly pi?: import("./pi/types.ts").PiTarget;
   readonly machine?: string;
   readonly piLead?: import("./pi/lead.ts").PiLeadState;

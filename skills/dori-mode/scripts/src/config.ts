@@ -21,6 +21,8 @@ export type DoriConfig = {
   ignorePanes: readonly string[]; leadPane: string; defaultCwd: string; runtime: RuntimeConfig;
   nudgeAfterMin: number; closeAfterMin: number; workThresholdSec: number; heavySlots: number; heavyMaxLoad: number;
   guard: GuardThresholds; hooks: Hooks; ingress: IngressConfig[];
+  /** Invoked cf lanes: Worker base URL and the environment variable holding this lead's token. */
+  cloudflare?: { readonly endpoint: string; readonly tokenEnv: string };
 };
 export const defaultConfig = (home = homedir()): DoriConfig => ({
   schemaVersion: 2, stateDir: join(home, ".dori", "state"), laneWorkspace: "", workspaces: [], ignorePanes: [], leadPane: "", defaultCwd: home,
@@ -57,6 +59,9 @@ export const parseConfig = (raw: Record<string, any>, home = homedir()): DoriCon
   if (cfg.runtime.externalBinary !== undefined && (typeof cfg.runtime.externalBinary !== "string" || !cfg.runtime.externalBinary.trim())) throw new Error("externalBinary must be a nonempty executable path or command");
   if (cfg.runtime.settingsHome !== undefined && (typeof cfg.runtime.settingsHome !== "string" || !cfg.runtime.settingsHome)) throw new Error("settingsHome must be a directory path");
   if (cfg.leadWorkspace !== undefined && typeof cfg.leadWorkspace !== "string") throw new Error("leadWorkspace must be a string");
+  if (cfg.cloudflare !== undefined && (typeof cfg.cloudflare?.endpoint !== "string" || !/^(?:https:\/\/[^\s/]+|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?)\/?$/.test(cfg.cloudflare.endpoint) ||
+    typeof cfg.cloudflare.tokenEnv !== "string" || !/^[A-Z_][A-Z0-9_]*$/.test(cfg.cloudflare.tokenEnv)))
+    throw new Error("cloudflare needs an https endpoint (or local http) and a tokenEnv variable name");
   if (cfg.personaDir !== undefined && (typeof cfg.personaDir !== "string" || !cfg.personaDir.trim())) throw new Error("personaDir must be a nonempty directory path");
   if (!["read-only", "workspace-write", "danger-full-access"].includes(cfg.runtime.sandbox) || !["untrusted", "on-request", "never"].includes(cfg.runtime.approvalPolicy)) throw new Error("Invalid runtime policy");
   for (const [key, value] of Object.entries(cfg.runtime)) if (key.endsWith("Ms") && (!Number.isFinite(value) || Number(value) <= 0)) throw new Error(`Invalid ${key}`);

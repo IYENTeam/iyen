@@ -18,3 +18,16 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bunx tsc --noEmit
       - run: bun test
+  invoked:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: skills/dori-mode/scripts
+      - run: bun install --frozen-lockfile
+        working-directory: apps/invoked
+      - run: bunx tsc --noEmit
+        working-directory: apps/invoked
+      - run: bun test --timeout 30000
+        working-directory: apps/invoked

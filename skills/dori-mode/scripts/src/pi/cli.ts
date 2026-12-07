@@ -54,6 +54,7 @@ export const piHelp = `iyen — native Pi messenger lead and lanes
   lead-restart --operation-id ID --source-message-id ID
   lead-restart-status --operation-id ID
   launch KEY --title T --brief FILE --done SIGNALS [--thread REF] [--work ID] [--media video|file --material REF ...] [--cwd DIR] --model M --effort E [--worktree] [--on MACHINE]
+  launch KEY --kind cf --title T --brief FILE --done SIGNALS [--thread REF] [--work ID] [--allow-tool NAME ...]   Invoked Cloudflare run, polled by the lead
   input KEY --text-file FILE [--operation-id ID]
   input-status KEY --operation-id ID [--text-file FILE]
   report KEY --kind milestone|blocker|question|halted|done --text-file FILE --event-id ID
@@ -102,6 +103,7 @@ export const piScopedHelp = `iyen — scoped service commands
   lead-restart --operation-id ID --source-message-id ID
   lead-restart-status --operation-id ID
   launch KEY --title T --brief FILE --done SIGNALS [--thread REF] [--cwd DIR] --model M --effort E [--worktree]
+  launch KEY --kind cf --title T --brief FILE --done SIGNALS [--thread REF] [--work ID] [--allow-tool NAME ...]
   input KEY --text-file FILE [--operation-id ID]
   input-status KEY --operation-id ID [--text-file FILE]
   reply --thread REF --text-file FILE [--operation-id ID]
@@ -153,6 +155,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
     ["reason", { type: "string", multiple: true }],
     ["tag", { type: "string", multiple: true }],
     ["material", { type: "string", multiple: true }],
+    ["allow-tool", { type: "string", multiple: true }],
   ]) as any });
   const values = flags.values as Record<string, string | boolean | string[] | undefined>;
   const opt = (name: string): string | undefined => typeof values[name] === "string" ? String(values[name]) : undefined;
@@ -215,7 +218,7 @@ export async function runPiCli(argv = process.argv.slice(2), overrides: Partial<
       else throw new Error("usage: iyen work start --title T | stop ID | similar [--title T] [--tag TAG ...]");
       break;
     case "launch": case "adopt":
-      result = await call(command, { key, title: need("title"), brief: need("brief"), media: opt("media"), material: values.material ?? [], work: opt("work"), ...(scopedInvocation ? {briefText: await deps.readText(need("brief"))} : {}), done: need("done"), thread: opt("thread"), cwd: opt("cwd"), on: opt("on"), model: opt("model"), effort: opt("effort"), worktree: Boolean(values.worktree), operationId, pane: opt("pane"), address: opt("address"), sessionId: opt("session-id"), threadId: opt("thread-id"), transferConfirmed: Boolean(values["transfer-confirmed"]) }); break;
+      result = await call(command, { key, title: need("title"), brief: need("brief"), media: opt("media"), material: values.material ?? [], work: opt("work"), ...(scopedInvocation ? {briefText: await deps.readText(need("brief"))} : {}), done: need("done"), thread: opt("thread"), cwd: opt("cwd"), on: opt("on"), model: opt("model"), effort: opt("effort"), worktree: Boolean(values.worktree), operationId, pane: opt("pane"), address: opt("address"), sessionId: opt("session-id"), threadId: opt("thread-id"), transferConfirmed: Boolean(values["transfer-confirmed"]), kind: opt("kind"), allowedTools: values["allow-tool"] }); break;
     case "input": case "reply": result = await call(command, { key, text, thread: opt("thread"), operationId }); break;
     case "input-status": result = await call(command, { key, text, operationId: need("operation-id") }); break;
     case "report": result = await call(command, { key, text, kind: need("kind"), eventId: need("event-id") }); break;

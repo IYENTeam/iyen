@@ -1,0 +1,17 @@
+{
+  "name": "iyen-invoked",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "dev": "bunx wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261205.1",
+    "@types/bun": "^1.4.5",
+    "miniflare": "^4.20260730.0",
+    "typescript": "^5.9.0"
+  }
+}

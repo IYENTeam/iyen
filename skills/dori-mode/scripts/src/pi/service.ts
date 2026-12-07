@@ -20,6 +20,7 @@ import { acceptPiIngress, startPiIngress } from "./ingress.ts";
 import { pollPiDialogs } from "./dialogs.ts";
 import { handlePiWatchdogNotification } from "./maintenance.ts";
 import { handleLanes } from "./lanes.ts";
+import { pollCfLanes } from "./cf-lanes.ts";
 import { handleLead, restoreLead } from "./lead.ts";
 import { followThreadEvents, forwardThreadNotices, handleThread, workThreads } from "./threads.ts";
 import { callPi } from "./transport.ts";
@@ -58,6 +59,7 @@ export class PiService {
   private nextObservation = 0;
   private nextThreads = 0;
   private threadsDirty = true;
+  private nextCfPoll = 0;
   private readonly controller: PiController;
   constructor(readonly ctx: PiContext) { this.controller = new PiController(ctx); }
 
@@ -220,6 +222,10 @@ export class PiService {
           for (const line of await workThreads(ctx).tick()) if (line.startsWith("THREAD_TICK_FAILED")) console.error("Iyen threads:", line);
           await forwardThreadNotices(ctx);
         } catch (error) { console.error("Iyen threads:", error instanceof Error ? error.message : String(error)); }
+      }
+      if (Date.now() >= this.nextCfPoll && open.some(lane => lane.kind === "cf")) {
+        this.nextCfPoll = Date.now() + 15_000;
+        await phase("cf-poll", () => pollCfLanes(ctx));
       }
       const batched = new Set<string>();
       await phase("reports", () => deliverPiReports(ctx, batched), false);

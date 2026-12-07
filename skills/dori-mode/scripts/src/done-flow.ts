@@ -115,7 +115,8 @@ export const watchTick = async (base: FlowDeps, forLane: (lane: Lane) => FlowDep
   const lines: string[] = [];
   for (let lane of await base.registry.open()) {
     const deps = forLane(lane);
-    if (lane.role === "lead" || lane.retirement || isRemovedOmpLane(lane)) continue;
+    // A cf lane closes only when the lead runs close after checking its evidence.
+    if (lane.role === "lead" || lane.retirement || isRemovedOmpLane(lane) || lane.kind === "cf") continue;
     if (statusOf(lane) === "verified-done" && lane.cleanupFence) { lines.push(...(await closeLane(deps, lane, "Cleanup recovery")).lines); continue; }
     if (statusOf(lane) !== "done-claimed" || !lane.claim) continue;
     if (lane.holdReason === "recovery") continue;
