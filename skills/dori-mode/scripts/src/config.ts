@@ -19,6 +19,7 @@ export type SlackWorkPolicy = {
   channelOwnerUserIds?: Record<string, string[]>;
   guestWork?: string[];
   scopedReviewUserIds?: string[];
+  isolatedTextStats?: boolean;
 };
 export type IngressConfig = { id: string; command: string[]; owners: string[]; allowGuestConversations?: boolean; ambientChannels?: string[]; slackWork?: SlackWorkPolicy };
 export type DoriConfig = {
@@ -81,7 +82,8 @@ export const parseConfig = (raw: Record<string, any>, home = homedir()): DoriCon
     if (source.slackWork === undefined) continue;
     const policy = source.slackWork, map = policy?.channelOwnerUserIds;
     if (source.id !== "slack" || !policy || typeof policy !== "object" || Array.isArray(policy) ||
-      Object.keys(policy).some(key => !["channelOwnerUserIds", "guestWork", "scopedReviewUserIds"].includes(key)) ||
+      Object.keys(policy).some(key => !["channelOwnerUserIds", "guestWork", "scopedReviewUserIds", "isolatedTextStats"].includes(key)) ||
+      (policy.isolatedTextStats !== undefined && typeof policy.isolatedTextStats !== "boolean") ||
       (map !== undefined && (!map || typeof map !== "object" || Array.isArray(map) || Object.entries(map).some(([id, users]) => !channel.test(id) || !listOf(users, user)))) ||
       (policy.guestWork !== undefined && !listOf(policy.guestWork, channel)) ||
       (policy.scopedReviewUserIds !== undefined && !listOf(policy.scopedReviewUserIds, user))) throw new Error("Invalid Slack work policy");

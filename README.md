@@ -138,6 +138,27 @@ ledger, not an execution queue or a thread-state transition. The pilot has no
 review/media executor, automatic approval, cross-thread delivery, or isolated
 general-purpose guest lane. Keep those paths disabled until separately verified.
 
+### Offline guest sandbox (optional Linux pilot)
+
+Set `isolatedTextStats: true` in `slackWork` to run `text-stats` in a disposable
+container. This requires a trusted local Docker daemon already available at
+`/var/run/docker.sock` and the `guestSandboxImage` digest in
+`skills/dori-mode/scripts/src/pi/guest-sandbox.ts` preloaded by an operator.
+Do not grant Docker access to the guest worker or add privileges to a service
+solely to enable this pilot. The launcher is trusted; the worker receives only
+text on stdin and has no host mounts, host environment, or network access. It
+returns only counts to the ingress process, which owns the same-thread bot reply.
+An unavailable or busy sandbox returns `executor-unavailable` without retrying
+on the host or forwarding to the lead. Leaving the option unset preserves the
+original model-free pilot. No subscription or API model is invoked in either mode.
+
+On a Linux test host with the pinned image already present, run
+`IYEN_TEST_GUEST_DOCKER=1 bun test test/guest-sandbox.test.ts test/pi-common.test.ts`
+from `skills/dori-mode/scripts` to test the real Docker and Slack ingress boundary.
+This does not verify production isolation or subscription billing. Keep general
+model-backed guest work disabled until a dedicated route enforces subscription-only
+access and fails closed on quota exhaustion without paid fallback.
+
 ## Advanced setup
 
 The installer installs upstream Pi 1.8.0 by default (`IYEN_PI_VERSION`,

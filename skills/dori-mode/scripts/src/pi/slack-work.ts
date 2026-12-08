@@ -6,6 +6,7 @@ import { Slack } from "../messenger/slack.ts";
 import { realClock } from "../run.ts";
 import { Mailbox } from "../mailbox.ts";
 import type { PiContext } from "./types.ts";
+import { isolatedTextStats } from "./guest-sandbox.ts";
 
 export const slackWorkRole = (source: IngressConfig, event: any) => {
   if (source.owners.includes(event.user) && event.authority !== "guest" && event.authority !== "bot") return "global-owner";
@@ -69,7 +70,10 @@ export const handleRestrictedSlackText = async (ctx: PiContext, source: IngressC
   if (role === "scoped-review" && reviewOnly.has(verb)) return { ...refused, state: "executor-unavailable" };
   if ((role !== "guest-work" && role !== "channel-owner") || verb !== "text-stats" || !input || input.length > 16_384) return refused;
   if (!mayPostSlackWorkResult(source, event, event.thread)) return refused;
-  const text = `Text statistics: ${input.match(/\S+/gu)?.length ?? 0} words; ${Array.from(input).length} characters.`;
+  const text = source.slackWork?.isolatedTextStats
+    ? await isolatedTextStats(input)
+    : `Text statistics: ${input.match(/\S+/gu)?.length ?? 0} words; ${Array.from(input).length} characters.`;
+  if (text === undefined) return { ...refused, state: "executor-unavailable" };
   const out = box(ctx, results, "results");
   const row = out.put({ id, target: event.thread, text, state: "queued", at: new Date().toISOString() });
   if (row.state === "queued") await out.deliver(id, async stored => {

@@ -22,6 +22,9 @@ mock.module(root+"pi/transport.ts",()=>({...transportExports,callPi:async(t,a,v)
  if(a==="approval"){answers++;return {ok:true};}throw Error(a);
 },machineRun:async()=>{throw Error("unexpected remote command");}}));
 const {Registry}=await import(root+"registry.ts"),{Mailbox}=await import(root+"mailbox.ts"),{defaultConfig}=await import(root+"config.ts");
+if(scenario==="slack-work" && process.env.IYEN_TEST_GUEST_DOCKER!=="1"){
+ mock.module(root+"pi/guest-sandbox.ts",()=>({isolatedTextStats:async()=>undefined}));
+}
 const {handleCommon,deliverPiMail,putPiMail}=await import(root+"pi/common.ts"),{acceptPiIngress,startPiIngress}=await import(root+"pi/ingress.ts");
 const cfg={...defaultConfig(dir),stateDir:dir,ingress:[{id:"slack",command:[],owners:["owner"],allowGuestConversations:true}],hooks:{threadReply:["fake-hook","{thread}","{text}"]}};
 const target=k=>({key:k,address:k==="lead"?"oracle/t1":"oracle/t2",machine:"oracle",instance:"host-"+k,sessionId:"session-"+k,sessionFile:"/native/"+k,cwd:dir,controlDir:"/private/"+k,node:"/node"});
@@ -96,7 +99,13 @@ if(scenario==="slack-work"){
  for(const verb of ["merge","approve","push","deploy","private-disclose"]) assert.equal((await accept(make("UREVIEW","COTHER","channel","iyen work "+verb))).state,"refused");
  const decisions=await Bun.file(dir+"/pi/slack-work/owner-decisions.json").json();
  assert.equal(Object.keys(decisions).length,8);assert(!JSON.stringify(decisions).includes("do not store this"));
- assert.equal(pilot.inbox.list().length,2);assert.equal(pilot.outbox.list().length,0);assert.equal(sends,1);assert.deepEqual(holds,["worker"]);assert.equal(posts.length,1);
+ source.slackWork.isolatedTextStats=true;
+ const isolated=await accept(make("UGUEST","CPILOT","channel","iyen work text-stats isolated path"));
+ const dockerEnabled=process.env.IYEN_TEST_GUEST_DOCKER==="1";
+ assert.equal(isolated.state,dockerEnabled?"sent":"executor-unavailable");
+ assert.equal(posts.length,dockerEnabled?2:1);
+ if(dockerEnabled) assert.deepEqual(posts[1],{channel:"CPILOT",text:"Text statistics: 2 words; 13 characters.",thread_ts:"1.0"});
+ assert.equal(pilot.inbox.list().length,2);assert.equal(pilot.outbox.list().length,0);assert.equal(sends,1);assert.deepEqual(holds,["worker"]);
 }
 if(scenario==="approvals"){
  const selected=(await h("approval-list")).find(a=>a.key==="worker");await acceptPiIngress(ctx,"slack",event("guest","stranger","guest"));await assert.rejects(h("approval-respond",{id:selected.id,response:{allow:true},operationId:"g",sourceMessageId:"guest"},lead),/authorization unavailable/);assert.equal(answers,0);
